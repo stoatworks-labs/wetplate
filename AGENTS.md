@@ -12,7 +12,10 @@ A collodion wet plate — blue-sensitive and seconds long — as an FFGL 2.1 eff
 (`WT01`, shown as `SW Wetplate`) for Resolume Arena and Avenue. C++17 + GLSL 4.10,
 CMake, universal macOS `.bundle` and a Windows `.dll`. MIT; home
 `github.com/stoatworks-labs/wetplate`, released at v0.1.0 on 2026-09-24 with a user
-guide, a browser demo and a project video.
+guide, a browser demo and a project video. **v0.1.1** adds six Arena-native presets
+(*Arena-native presets*, below) and the fixes under "Resolume's habits, found for
+v0.1.1" in the traps. On macOS Resolume has only driven it through its REST API (the
+presets); v0.1.1 on Windows: WINDOWS_PENDING.
 
 Built 2026-09-24 in one session (tranche four) from the fleet's templates and
 `specs/SPEC-wetplate.md`: rebate for a photochemical process with a characteristic
@@ -51,7 +54,8 @@ The pipeline, in order:
 4. **Plate.** H × 2^Sensitivity × the vignette → log10 → the curve
    `c(x) = (sp(x − Toe) − sp(x − Toe − L)) / L` → D = h(Fog + γLc) → the silver
    intercepts a = 1 − 10^−D → mix(plate, silver, a), or silver × (1 − a) for the
-   negative → sRGB → Mix. Alpha 1.
+   negative → sRGB → Mix, premultiplied: rgb = mix(src.rgb, plate, Mix), alpha =
+   mix(src.a, 1, Mix). Alpha 1 at Mix 1 (an early return), the source's at Mix 0.
 
 ### What falls out, and what does not
 
@@ -80,22 +84,36 @@ The pipeline, in order:
 | `source/Controls.{h,cpp}` | What a 0..1 slider means, with inverses. Exact positions land exactly in binary. |
 | `source/Shaders.{h,cpp}` | `kModel` (the GLSL library: sRGB, Smits' rule, the curve) and the five pass bodies, assembled at run time. |
 | `source/PassBuffer.*` | tinsel's FFGLFBO with the leak fixed, plus `Swap`. |
-| `source/Wetplate.{h,cpp}` | The plugin: parameters, the clock, the ring's bookkeeping, buffers, the passes. |
-| `source/Diag.{h,cpp}` | A log file, for the shader that will not compile. |
+| `source/Wetplate.{h,cpp}` | The plugin: parameters, the clock, the ring's bookkeeping, buffers, the passes. From v0.1.1 the clock carries the fleet's repeat guard (`kRepeatSeconds` 0.0005, `kMaxRepeats` 8) and the wall-to-host hand-over (`handoverShift`); test hooks `SetWallClockForTest` (the vote's wall clock, for `--host-clock ms`) and `ClockScaleForTest` (the unit settled on). |
+| `source/GLState.h` | `HostGLState`: the host's GL state saved on the way into ProcessOpenGL, InitGL and DeInitGL and put back on every way out (viewport, clear colour, blend/depth/cull/scissor and the blend function and equation, program, VAO, array and unpack buffers, both framebuffers, unpack alignment, the active unit and the textures on units 0–15); blend, depth, cull and scissor off and no unpack buffer for the passes meanwhile. InitGL is wrapped because its quad's scoped bindings left the host's VAO and array buffer at 0; DeInitGL left nothing but is wrapped the same. |
+| `source/ArenaPresets.{h,cpp}` | The fleet kit's installer, vendored: Resolume's preset folder, once per process, only inside Arena or Avenue. |
+| `presets/arena.json` | The six Arena presets, written by hand (there is no Preset control to generate them from). |
+| `presets/arena/` | The preset XML, built by the kit from `arena.json`, committed, compiled in by `cmake/ArenaPresets.cmake` (`arena_presets_embed(wetplate_core … WT01)`). |
+| `source/Diag.{h,cpp}` | A log file, for the shader that will not compile. From v0.1.1 InitGL opens it (or the preset installer's logger, first), and the folder is made by mkdir(2) per component, never a shell. `WETPLATE_LOG_DIR` overrides the folder. |
 | `tools/spectral_weights.py` | The published tables, the lights, the integral; writes `Spectral.h`; `--check` for verify. |
-| `tools/wttest/` | The offline harness: renders, measures, benchmarks, pipes, dumps shaders. |
+| `tools/wttest/` | The offline harness: renders, measures, benchmarks, pipes, dumps shaders. From v0.1.1 it replaces `operator new` with a counting one for `--alloc`. |
 | `tools/sweep.py` | No control is silently dead. |
-| `tools/verify.sh` | All of it, at two rasters, plus the release-time checks done locally. |
+| `tools/verify.sh` | All of it, at two rasters and on the software renderer, the physics again at `--repeat 3`, `--construct` alone, plus the release-time checks done locally and the Arena presets step. |
 | `demo/` | The browser demo: `plugin.js` holds the seven shader bodies verbatim (assembled as `Shaders.cpp` assembles them) and a hand PORT of the CPU half; `tools/check_shaders.py` keeps the shaders identical (verify.sh runs it); `vendor/` is the shared kit from `stoatworks-backend/resolume-demo` (never edit it, re-run `sync.sh`). See *The browser demo* below. |
 
 ### The ring, precisely
 
 `Buckets` slots, each an R32F frame holding Σ(exposure × dt) over the frames it
 took. A grid of cells `Exposure / Buckets` seconds wide, anchored at host time 0
-(Continuous) or at the take (Take). A frame at time t goes to cell
-`floor(t / width + 1e-9)`; when the cell changes, the ring advances one slot, which
-is cleared and opens at the cell's start. Per slot the CPU keeps `start` and
-`seconds`, in double.
+(Continuous) or at the take (Take); the cell holding t is `floor(t / width + 1e-9)`.
+From v0.1.1 the slot taking frames **closes once it is a bucket's width old** — the
+width as it is now, measured from the start it opened at — or when the clock runs
+back past its start. The ring then advances one slot, which is cleared and opens at
+the start of the cell holding now, unless that cell starts inside the slot just
+closed (only after the grid has changed width), when it opens where the closed one
+ended, so no two slots hold the same seconds. At a steady Exposure that is the old
+rule exactly: a slot opens on the frame the cell changes, at the cell's start.
+Before v0.1.1 a slot closed whenever the cell index changed (see the trap). Per slot
+the CPU keeps `start` and `seconds`, in double.
+
+A repeat draw (the guard, in the traps) adds nothing: no dt, no slot opened or
+closed, no take started or ended, no Buckets or Mode change applied. It draws the
+plate as the instant's first draw left it, with the controls as they are now.
 
 The window: a slot is in it if `start ≥ now − Exposure − 1e-9` (Continuous) or
 always (Take). In steady state that is every slot, so the window runs from the
@@ -106,7 +124,17 @@ window, so the rule drops them on its own.
 
 A structural change (Buckets, Mode) resets the ring. An Exposure change does not:
 the grid changes width under the old slots, which keep their recorded starts and
-seconds and fall out of the window by the same rule.
+seconds and fall out of the window by the same rule, and the open slot closes when it
+has had the new width from its own start. So an Exposure moving every frame (a drag,
+an LFO, automation) leaves the ring holding Exposure seconds, not its last Buckets
+frames; `--automate` checks it at host time 1e5 s.
+
+`WindowForTest` (what `--ghost`, `--bucket`, `--resize`, `--repeats`, `--handover`
+and `--automate` read the window's length from) sums every slot that holds seconds,
+not only those inside the window; its header comment says "the seconds in the
+window", which is true only when every slot is in it (steady state, or a run shorter
+than the window). So `--automate`'s "never falls below" lines measure the ring's
+seconds; under the LFO its box-mean line is what checks the picture.
 
 ---
 
@@ -149,24 +177,102 @@ A host's frame is already on the GPU. The card is uploaded once now, like the
 siblings; the plugin's cost does not depend on what the frame holds, because every
 pass runs every frame and the coating is cached whatever the picture does. 1.1 ms.
 
-### Output alpha is 1, on purpose
+### The plate is opaque at Mix 1, and Mix fades the alpha back
 
 Resolume's demo clips are DXV with alpha, and an effect that passes `src.a` through
 comes out transparent wherever the clip is (toner's release found it). A plate is
-opaque: the plate pass writes alpha 1 whatever the source's was, including under
-Mix.
+opaque: at Mix 1 the plate pass writes alpha 1 whatever the source's was. Up to
+v0.1.0 it wrote alpha 1 under Mix too, so Mix 0 was not the clip: a transparent
+clip came out opaque black (`--alpha`: worst 1.00). From v0.1.1 Mix fades alpha as
+well as colour, both premultiplied, so Mix 0 is the input exactly and only Mix 1 is
+opaque.
+
+### Resolume's habits, found for v0.1.1
+
+Each was a real defect, and each has a check that fails on v0.1.0's code (the
+numbers are in *Added for v0.1.1*, below, and in the code commit's message).
+
+**A repeat draw is not a frame.** Resolume draws each instant two or more times
+(preview, output, thumbnails) with SetTime repeating the same time. Every draw was a
+frame of at least 1/240 s (the clamp's floor): preview, output and thumbnails made
+different plates, every extra view shortened the exposure, the ring's seconds grew
+per draw, and a Take press, a Mode change and a Buckets change fired again on each
+repeat. **The repeat guard is in `nowSeconds`**: a draw whose host time moved by less
+than `kRepeatSeconds` (0.0005 s; in raw units until the unit is known) returns the
+previous time and sets `repeatDraw`, for up to `kMaxRepeats` (8) in a row; more than
+eight in a row is a stopped clock, and every call counts again (at 1/240 s). On a
+repeat, accumulating, closing a bucket, Take, Mode and Buckets all wait for a draw
+that moves the clock. `--repeats` and the physics list at `--repeat 3` measure it.
+
+**The wall-to-host hand-over must shift everything held in wall seconds.** Until the
+unit vote settles, the plugin runs on the wall clock; the frame it settles on, the
+host's ~1e5 s arrived against a plate built at a few wall frames, the step was
+clamped to 0.25 s, and one frame was burned in for a whole exposure (`--handover`:
+the ring held 0.483 s where 0.250 s was due). `nowSeconds` now reports the
+difference of the two origins (`handoverShift`), and ProcessOpenGL moves `lastNow`,
+`takeStart` and **every bucket start** by it, so the frame steps by the wall's own
+step and the exposure so far stays in the window. Shift only some of them and the
+window, a take, or the step is wrong.
+
+**Never close a bucket on a change of cell index.** At Resolume's 1e5 s host times
+the cell index is in the millions, and the smallest change to Exposure
+re-grids it by thousands, so an LFO or a drag on Exposure opened a fresh slot every
+frame and the ring held its last Buckets frames, not Exposure seconds (`--automate`:
+the window 0.30 s short). The slot now closes on its own age (*The ring, precisely*).
+
+**Mixing `Scoped*` binding helpers left unit 1 bound to the coating.** The plate
+pass interleaves `ScopedSamplerActivation` and `Scoped2DTextureBinding` for units 0,
+1 and 2; they unwind in reverse, each texture binding unbinds whatever unit is
+active by then (each sampler activation puts unit 0 back on exit), and the coating
+stayed bound on unit 1. On a default host that and the clear colour were 8 items left
+changed over six draws; on a dirty host every one of the sixteen units the sum pass
+uses, the active unit, the program, the VAO, blend enable and function and the clear
+colour were 128. **`HostGLState`
+(`GLState.h`) wraps ProcessOpenGL** and puts all of it back. It wraps InitGL and
+DeInitGL too: InitGL's quad left a dirty host's VAO and array buffer at 0, 2 items
+(0 since). `--glstate` counts every difference by name, after InitGL and DeInitGL as
+after each draw.
+
+**The constructor must take microseconds.** It ran `diag::init`, which made the log
+folder with `std::system("mkdir -p '…'")`: 3,262 µs, and a quote in `$HOME` ended
+the shell's quoting, so no folder and no log. Arena 7.29 constructs one plugin on a
+thread while it deinitialises another, and the SDK's prototype is deleted
+mid-instantiateGL behind a slow constructor. **`diag::init` is called from InitGL**
+(mkdir(2) per path component), and `WETPLATE_TRACE` is read once there. The
+constructor does still touch the disk inside Resolume: it calls `installBundled`,
+which writes the presets on the first instance in Arena or Avenue, and its logger
+(`presetLog`) calls `diag::init` itself so the line is not lost. Don't write that the
+constructor touches no disk.
+
+**`--alloc` must not count Apple's GL driver.** The harness replaces `operator new`
+for the whole process, and Apple's GL stack is C++ that allocates inside draw calls
+(its encoders, its texture heap). An allocation with an OpenGL, GLEngine, AGX, Metal
+or libGL image anywhere on its backtrace is the driver's and not counted. What was
+counted, 30 allocations over 30 frames, was the coating cache key built as a string
+every frame; it is a struct now.
+
+**The software renderer is not bit-repeatable**, so `--repeats` claims 4 ulp of the
+value + 2⁻²⁴ per value and reports the count not bit-equal beside it (0 on Metal GL).
+A repeat that moved anything moves it by far more (v0.1.0: up to 7.4/255).
+
+**`--construct` must run alone, first in its process.** The log folder is made once
+per process, so a second constructor proves nothing; wttest runs `--construct` on
+its own and ignores any other check on the same command line, and verify.sh gives it
+its own step.
 
 ### Inherited from the fleet, and all still true here
 
 `ScopedFBOBinding` does not restore the viewport (the host's is captured first and
-put back before the plate pass); every `ffglex::Scoped*` clears to 0 on exit, so
+put back before the plate pass); every `ffglex::Scoped*` clears to 0 on exit
+(`HostGLState` now puts the host's bindings back afterwards), so
 every `Ensure()`, the resize resample and every bucket clear happen before anything
 binds a texture — and the sum pass binds all sixteen units by hand and unbinds them
 after; `FFGLFBO::Release()` leaks the colour texture, which is why
 `PassBuffer::Destroy()` deletes it first; `SetParamInfo` clamps a STANDARD default
 into 0..1 before `SetParamRange` can widen it; the core is an **OBJECT** library;
 `SetTextParameter` must return `FF_SUCCESS` for the About block; the harness drives
-a synthetic clock; `nm | grep -q` fails under pipefail when grep succeeds; an
+a synthetic clock, declared in seconds except under `--host-clock ms`, where the vote
+runs against a synthetic wall clock; `nm | grep -q` fails under pipefail when grep succeeds; an
 option's range reads back 0..1 whatever its element count; Resolume's clock
 overflows a float, so every time here is reduced in double on the CPU and the
 shaders see only `Dt` and weights; a reallocated buffer is a cleared buffer, so the
@@ -203,6 +309,14 @@ the encode's pow (~9 ULP) and the curve's summed terms can account for (≈ 1e-6
 | `--drainage` law | a = 1 − 2V/3, b = V | 4× the per-point read (1e-4) | none |
 | `--take` | 0 before; changed on all 29 exposing frames; bit-identical from frame event + n | **exact**: no accumulation runs, so the sum pass reads the same buckets with the same weights | none |
 | `--resize` | every pixel = 0.5 after white, 1.5× up, black, back down | **(60 + 8) kU**: 60 adds and a product, plus two bilinear resamples of a flat field (weights sum to 1 within an ULP); measured 0 | the resample is bilinear, exact on a flat field at any ratio; a textured field would be a different (softer) claim |
+| `--repeats` (v0.1.1) | the moving card, 60 frames, each drawn three times at one host time, against a second session drawn once, side by side; declared seconds, then Resolume's ms through the vote (the wall moving 2 ms between draws) | every value of every draw within **4 ulp + kU** of the instant drawn once (the software renderer is not bit-repeatable; the count not bit-equal is printed, 0 on Metal); the ring's seconds **equal** in double after every instant | its own `--size`; the guard is on host time |
+| `--handover` (v0.1.1) | Resolume's clock (ms from 1e5 s, wall from 0), a square at 2 px/frame for 15 frames inside one 0.5 s window, drawn once and three times | the unit settles (scale 0.001) before frame 15; the ring holds 15/60 s to 1e-6; every column (frames covered) / 15 within **(15 + 4) kU** | none (whole-pixel motion) |
+| `--automate` (v0.1.1) | Exposure moved every frame at host time 1e5 s, 6 buckets: an LFO of a part in 1e5 on the slider, and a drag 0.5 → 1 s over a second | from frame 40, the ring's seconds ≥ Exposure − a bucket − a frame (the drag: from 0.5 s); under the LFO, the picture within the `--bucket` bound 5/30 of the exact 30-frame box mean | none (whole-pixel motion) |
+| `--alpha` (v0.1.1) | a keyed still (transparent, half alpha premultiplied, opaque bands), Mix 1, 0 and 0.5 | alpha 1 at Mix 1; the input at Mix 0 and the premultiplied mix at 0.5; measured 0 | none: flat bands |
+| `--alloc` (v0.1.1) | `operator new` calls inside ProcessOpenGL over steady frames 70–99 of the moving card | **0**, allocations with Apple's GL or Metal on the stack not counted | none |
+| `--glstate` (v0.1.1) | the host's GL state after InitGL, after each of six draws and after DeInitGL, a default host and a dirty one (all sixteen units bound, unit 2 active, a program, a VAO, an array buffer, blend and scissor on), the lower half of the card at alpha 0.5 and Mix 0.5 so a blend left on would show | **0** items changed after each, named; the dirty host's picture equals the default host's | the picture is compared at the raster given; state restoration is API, not raster |
+| `--construct` (v0.1.1) | the process's first constructor; a log folder at a path with a quote in it (`WETPLATE_LOG_DIR`) | under 1 ms; the folder absent after the constructor and holding the log after InitGL | none (alone, first in the process) |
+| `--repeat 3` (verify.sh) | the original eight with every frame drawn three times at one host time | each check's own tolerance, unchanged | 320×180 |
 
 Deliberately NOT relied on: `pow(1, x) == 1` (white is tested within a tolerance),
 `mix(a, b, 1) == b` (the plate pass returns early at Mix 1), exact cancellation
@@ -212,7 +326,10 @@ filter (the expose pass uses `texelFetch`).
 Every check also runs, in `verify.sh`, on Apple's software renderer
 (`WTTEST_RENDERER=software`), which is what GitHub's macOS runner falls back to
 and which is not repeatable at the last bit (repousse's resize check failed CI by
-one ulp, 2026-09-24). All eight pass there with the tolerances above unchanged.
+one ulp, 2026-09-24). All fourteen pass there with the tolerances above unchanged
+(the v0.1.1 six since 2026-11-29). CI itself runs only the original eight, at
+320×180; the v0.1.1 checks, `--repeat 3` and `--construct` run in `verify.sh`, not in
+CI.
 
 What might still differ on another rasteriser: the resample pass is a filtered
 read, which on a flat field is exact but on a picture is the driver's bilinear; the
@@ -234,6 +351,11 @@ at zero — never the harness's expectation.
 | γ × 0.8 in the shader | `--curve`: every step off by up to 0.3 in density; the secant 0.90 against [0.98, 1.20] |
 | a resize that clears the buckets | `--resize`: every pixel reads 0 against 0.5 |
 | a take that never stops integrating | `--take`: frame 50 differs from 49 |
+
+The v0.1.1 checks have no `Perturb` bit. Their negative control is v0.1.0's code:
+each was run against it (v0.1.0's `Wetplate.{h,cpp}` with only the new test hooks
+added, and v0.1.0's `Shaders.cpp` and `Diag.cpp`, swapped in) and failed, with the
+numbers in *Added for v0.1.1*.
 
 ### The mutation
 
@@ -267,8 +389,19 @@ tree was clean before and after.
   picture of a high-contrast, short-latitude material, not fitted to a plate.
 - **Frames are weighted by seconds.** A bucket holds Σ(exposure × dt), dt from the
   host's clock clamped to [1/240, 1/4] s, the first frame a nominal 1/60. A paused
-  host clock therefore adds nothing; a real plate would keep exposing, but the
-  fleet's contract is that time is the host's.
+  host clock is not quite nothing: before v0.1.1 every call added the clamp's
+  1/240 s; from v0.1.1 eight repeats in a row add nothing (the guard), and then each
+  call adds 1/240 s again. A real plate would keep exposing, but the fleet's
+  contract is that time is the host's.
+- **A repeat is a draw within `kRepeatSeconds` (0.0005 s) of the last, at most
+  `kMaxRepeats` (8) in a row** — the fleet's constants. It shows the plate and changes
+  nothing, the controls' events included.
+- **A bucket closes on its age**, a bucket's width at the current Exposure from its
+  own start, never on a change of cell index (see the trap).
+- **ProcessOpenGL, InitGL and DeInitGL are each wrapped in `HostGLState`.** InitGL's
+  quad left a dirty host's VAO and array buffer at 0 (`--glstate`: 2 items, now 0);
+  DeInitGL changed nothing measured but is wrapped the same. `--glstate` checks
+  loading and unloading as well as draws.
 - **Buckets ≤ 16**, because the sum pass binds one sampler per bucket and sixteen
   units per stage is OpenGL 4.1's guarantee. 16 buckets at 4K is 570 MB.
 - **An Exposure change keeps the ring;** a Buckets or Mode change resets it.
@@ -278,15 +411,20 @@ tree was clean before and after.
 - **A take stops at elapsed ≥ Exposure − 1e-9**, so the frame exactly Exposure
   after the event is the first held frame.
 - **The coating is cached** by a key of everything it depends on, so a still plate
-  costs nothing there; it is recomputed on a resize.
+  costs nothing there; it is recomputed on a resize. From v0.1.1 the key is a struct
+  compared field by field; the string it used to be was built every frame.
 - **Defects are seeded at 1**, no seed control: fifteen names is enough for a
   first release.
-- **Output alpha is 1.** See the trap.
+- **The plate is opaque at Mix 1; Mix fades colour and alpha, premultiplied.** Up to
+  v0.1.0 output alpha was 1 at every Mix. See the trap.
 - **Test hooks live in the shipped plugin** (the `Perturb` bits in the shader and the
-  CPU, `Probe` in the plate pass), always zero.
-- **No factory presets, no seed control, no OpenFX.** The user guide and the browser
-  demo came with the release; the demo (*The browser demo*, below) is a port that only
-  a reader checks.
+  CPU, `Probe` in the plate pass), always zero; from v0.1.1 also
+  `SetWallClockForTest` (negative, the default, reads the steady clock) and
+  `ClockScaleForTest`.
+- **No Preset control, no seed control, no OpenFX.** v0.1.1 adds six Arena-native
+  presets in Resolume's own menu (*Arena-native presets*). The user guide and the
+  browser demo came with the release; the demo (*The browser demo*, below) is a port
+  that only a reader checks.
 
 ---
 
@@ -333,19 +471,54 @@ build, at 320×180 and 1280×720.
   State is (Buckets + 2) R32F frames, and that is all of it: the buffers have no
   depth attachment.
 
+### Added for v0.1.1 (2026-11-29, same machine)
+
+`tools/verify.sh` ended "all checks passed" against a fresh universal build: the 14
+checks at 320×180, at 1280×720 and on the software renderer, the original 8 at
+`--repeat 3`, `--construct`, the `oxbow` step and the "Arena presets" step. Old
+against new is v0.1.0's plugin code (with the test hooks) against v0.1.1's, under the
+same harness:
+
+| check | v0.1.0 | v0.1.1 |
+| --- | --- | --- |
+| `--repeats` | 179 of 180 draws beyond 4 ulp + kU of the instant drawn once (worst 7.4/255) in seconds, 178 (10.3/255) on Resolume's clock; the ring's seconds differ after 60 of 60 instants | 0 and 0; the seconds equal |
+| physics at `--repeat 3` | `--ghost` (a 0.75 s window for 0.5 s), `--bucket` and `--resize` fail | all 8 pass |
+| `--handover` | the ring holds 0.483 s (0.596 s drawn three times) against 0.250 s; worst column 0.29 off | 0.250000 s; worst column 8e-8; the unit voted on frame 4 |
+| `--automate` | the window 0.30 s short of its floor (LFO and drag); 0.80 off the box mean against 0.167 | the closest +0.033 s above it; 0.133 |
+| `--alpha` | Mix 0: worst 1.00 (the transparent band reads alpha 1); Mix 0.5: 0.50 | 0, 0 and 0 |
+| `--alloc` | 30 allocations over frames 70–99 | 0 |
+| `--glstate` | 8 items left changed on a default host, 128 on a dirty one; InitGL (measured on v0.1.1 before it was wrapped) 0 and 2, the vertex array and the array buffer | 0 and 0; InitGL and DeInitGL 0 and 0 |
+| `--construct` | 3,262 µs; no log under a quoted path | 11–17 µs; the log written |
+
+- **In Arena 7.29 on macOS**, through its REST API: the plugin loaded, all six presets
+  are listed and each recalls exactly (`arena_presets.py check`), and each was drawn
+  there as a still on a test picture (`arena_presets.py shots`). None was checked
+  moving.
+- **Render cost** unchanged: 0.114 / 0.284 / 1.144 ms at 720p / 1080p / 4K (the
+  README's 0.12 / 0.29 / 1.14).
+- **The demo's shaders** are still the plugin's: `check_shaders.py` reports all 7
+  bodies identical.
+
 ### Assumed, or not done
 
-- ☠️ **Never loaded into Resolume on macOS.** Everything numeric was compiled, rendered
-  and measured offline against the real plugin class in a headless CGL context, plus an
-  `oxbow` load.
-- **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-24): the v0.1.0 DLL loads from Extra Effects, registers as `SW Wetplate` / `WT01` / effect, all 21 host controls match the declaration, it renders and Arena's log stays clean: 8 of the fleet gate's 9 checks. Thirteen controls moved the picture; Exposure and Buckets read dead, because the gate's carrier is a still and a still integrates to the same plate at any window (a Buckets change resets a ring that refills with the same still before the probe reads it); Take is an event the gate cannot press. The harness's `--ghost`, `--bucket` and `--take` checks measure all three from the picture. Software rendering says nothing about a GPU or about speed.
+- ☠️ **In Resolume, only driven through REST, and through the Windows gate's still.**
+  On macOS, v0.1.1's presets were checked in Arena 7.29 (above); the repeat guard, the
+  hand-over, the bucket rule, the alpha, `HostGLState` and the quick constructor are
+  proven by the harness against what Arena does, not watched in Arena. Everything else
+  was compiled, rendered and measured offline against the real plugin class in a
+  headless CGL context, plus an `oxbow` load.
+- **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-24): the v0.1.0 DLL loads from Extra Effects, registers as `SW Wetplate` / `WT01` / effect, all 21 host controls match the declaration, it renders and Arena's log stays clean: 8 of the fleet gate's 9 checks. Thirteen controls moved the picture; Exposure and Buckets read dead, because the gate's carrier is a still and a still integrates to the same plate at any window (a Buckets change resets a ring that refills with the same still before the probe reads it); Take is an event the gate cannot press. The harness's `--ghost`, `--bucket` and `--take` checks measure all three from the picture. Software rendering says nothing about a GPU or about speed. v0.1.1 on Windows: WINDOWS_PENDING.
 - **Never seen on camera footage.** The pictures are the synthetic card and Resolume's
   bundled demo clips (CG loops) through `wttest --pipe`, for the survey and the project
   video. Skin, foliage, sky — where a blue-blind plate shows most — are unjudged. The
   video's survey found the defaults survive every bundled clip; a red clip (Cyberspace's
   ERROR text) all but vanishes, as the weights say, and a strobed subject (the
   astronaut) holds as its average over the window, which is what a plate does.
-- **The clock-unit voting** is readout's, which has met Arena; this plugin has not.
+- **The clock-unit voting** is readout's. From v0.1.1 the harness runs it as Resolume
+  sends time (`--host-clock ms`: milliseconds from 1e5 s, the vote measured against a
+  synthetic wall clock), in `--handover` and in `--repeats`; in Arena the plugin has
+  only drawn stills, so the vote, the hand-over and the bucket grid over a session
+  are unwatched there.
 - **The bare edge and the comets are judged by eye** on the demo clips and nothing
   checks them beyond the sweep.
 - **The presentation colours** (silver, plate, light, warm ends) are chosen by eye.
@@ -404,8 +577,10 @@ by constant (an unrolled sixteen, say), delete `PAGE_SUM` and run the plugin's.
 `Math.fround`, `ExposureSeconds` in double as the C++); `Model.h`'s constants and
 presentation colours; `Spectral.h`'s seven weights per light **copied as numbers,
 not recomputed**; and `Wetplate::ProcessOpenGL` line for line: the clock (dt clamped
-to [1/240, 1/4], 1/60 on the first frame), the ring's bookkeeping (the cell,
-the advance, per-slot `start` and `seconds` in double), the window rule and the
+to [1/240, 1/4], 1/60 on the first frame), from v0.1.1 the repeat guard
+(`K_REPEAT_SECONDS`, `K_MAX_REPEATS`) and Take, Mode and Buckets gated on a frame that
+moves, the ring's bookkeeping (the cell, the close on a bucket's age — v0.1.1's rule —
+per-slot `start` and `seconds` in double), the window rule and the
 sixteen float weights, the take's edge trigger, arming and end at
 `elapsed ≥ Exposure − 1e-9`, the coating cache key (spelled by JavaScript, same
 job), `rescaleBuckets` (resample into scratch and swap the objects, as the C++
@@ -414,9 +589,12 @@ by hand to match.
 
 What the page does differently, all of it said on the page:
 
-- **The clock is the kit's**, declared seconds: no unit vote, no wall-clock fallback.
-  A paused page renders only when a control moves, and each such frame is worth
-  1/240 s, as a paused host's is. **Restart is the page's one addition**: the kit
+- **The clock is the kit's**, declared seconds: no unit vote, no wall-clock fallback,
+  so v0.1.1's hand-over is not ported (it cannot arise). A paused page renders only
+  when a control moves; such a frame is a repeat draw (the clock has not moved), which
+  shows the plate with the new control and adds nothing, up to eight in a row; past
+  that the clock has stopped and each frame is worth 1/240 s, as a stopped host's is.
+  (Up to v0.1.0 every such frame was worth 1/240 s.) **Restart is the page's one addition**: the kit
   sends its clock to 0, the plugin has no rule for a clock that runs backwards (a
   slot that opened at 40 s would satisfy `start ≥ now − Exposure` for the next 40 s),
   so a backward jump is taken as a fresh instance — `InitGL`'s reset of the ring, the
@@ -428,7 +606,10 @@ What the page does differently, all of it said on the page:
 - The page needs `EXT_color_buffer_float` (R32F targets), `EXT_float_blend` (the
   expose pass ADDS into its bucket) and `OES_texture_float_linear` (the resample on a
   resize) and refuses to start without any of them. The Perturb and Probe hooks are 0.
-  Output alpha is 1, so there is no backdrop menu. The About block is absent.
+  From v0.1.1 Mix fades alpha (the shader is the plugin's), but the page shows the
+  output over black, where that looks the same as an opaque mix, so there is still no
+  backdrop menu. The About block is absent.
+- **The Arena presets are not on the page**: they are Resolume's menu, not a control.
 
 ### Measured once
 
@@ -440,23 +621,80 @@ against Metal GL, 2026-09-24). One frame, one clip, the defaults: the resize pat
 Take mode, an Exposure change mid-run and the other lights are exercised only by eye
 (the page's ring line reports 8 of 8 buckets, 0.45–0.50 s in the window; a take
 caps, exposes for 0.5 s and holds; 16 of 16 after a resize to 1280×720). Never seen
-on a GPU other than this one.
+on a GPU other than this one. That was v0.1.0's page against v0.1.0's plugin; no
+such measurement is recorded for the v0.1.1 port (the repeat guard, the gating, the
+bucket rule).
 
 ---
 
 ## Open questions
 
 - **Should a paused host clock keep exposing?** A real plate would. The fleet's
-  contract makes time the host's, so a paused clip adds nothing to the plate.
+  contract makes time the host's: from v0.1.1 a stopped clock adds nothing for eight
+  draws, then 1/240 s a draw (the clamp's floor), which is neither.
 - **Should the ring rebucket on an Exposure change** rather than let the old grid's
-  slots fall out by the rule? The rule is correct but the window is briefly
-  irregular after a big change.
+  slots fall out by the rule? Since v0.1.1 a slot closes on its own age, so a moving
+  Exposure no longer collapses the window (`--automate`), and after a big change the
+  open slot may start off the new grid (where the last one ended) until the next
+  close. The window is briefly irregular, not wrong.
+- **Changing Buckets or Mode resets the ring**, so the plate goes blank for one
+  window. Resampling the slots into the new count would avoid it.
+- **Thumbnails at another size.** If Resolume draws thumbnails at a different size
+  through the same instance, the resize resample would run on every draw. Unchecked.
 - **Is half a second the right default?** It suits the demo clips; a slower, stiller
   subject wants seconds, and the slider goes there.
 - **The UV.** The plate's sensitivity below 380 nm is real and unrepresentable from
   RGB. A `UV` slider adding a fraction of the blue channel would be a fudge; left out.
 - **Grain.** Collodion is fine, but a tintype revival print at 4K might show some.
 - **A Seed control** for the pour edge and the defects, so two layers differ.
+
+---
+
+## Arena-native presets (v0.1.1)
+
+Six presets in Resolume's own preset menu, written by the fleet kit
+(`~/Projects/infrastructure/stoatworks-backend/resolume-presets/`): Studio Tintype
+(the defaults, named: a way back), Ambrotype Glass (Ambrotype, Exposure 1 s,
+Development 0.55, poured Top Right, Coating Var 0.25, Tone 0.2), Glass Negative
+(Negative, Coating Var 0.2, Vignette 0), Long Exposure Ghosts (Exposure 2 s,
+Sensitivity +0.5 stop, Tone 0.5), Battered Plate (Tungsten, Development 0.7, Bottom
+Right, Coating Var 1, Bare Edge 0.6, Defects 0.8, Tone 0.7, Vignette 0.6) and Clean
+Fast Plate (Flash, Exposure 1/4 s, Coating Var, Bare Edge, Defects and Vignette 0).
+Every one sets Plate, Light, Development, Sensitivity, Exposure, Pour, Coating Var,
+Bare Edge, Defects, Tone and Vignette; the values above are the notable ones, as
+slider positions where no unit is given, and `presets/arena.json` has them all.
+Ledger keyed `WT01`.
+
+- **There is no Preset control, so every preset is Arena-only and
+  `presets/arena.json` is written by hand.** Edit it, then run
+  `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build <worktree>`,
+  which writes `presets/arena/**.xml`. `cmake/ArenaPresets.cmake`
+  (`arena_presets_embed(wetplate_core … WT01)`) compiles that in, so commit both:
+  the build needs nothing but CMake. verify.sh's "Arena presets" step runs the
+  kit's `build . --check` and fails if the XML is stale; it is skipped loudly
+  when the kit is missing (`ARENA_PRESETS_KIT` overrides the path).
+- **Choices are written by option NAME** ("Tintype", "Top Right", "Tungsten"),
+  looked up in `presets/arena-schema.json`'s stored values, never by position.
+- **`keep` (no preset touches them):** Mode (in Take mode the lens is capped until
+  Take is pressed, so a preset must not switch it), Buckets (a memory/quality
+  trade-off, and a change resets the ring), Mix and Arena's Opacity. Take is an
+  event Arena doesn't list (the harvested schema has 15 controls, Opacity among
+  them, and no Take), so no preset can press it. The About block is text and
+  buttons: never carried.
+- **Against a running Arena:** `arena_presets.py harvest <worktree>` re-reads the
+  control list into `presets/arena-schema.json` (redo it when a control
+  changes); `check` and `shots` need Arena restarted on the new build, because
+  it reads the preset folder once, at startup.
+- **The install:** the constructor calls `installBundled` once per process, only
+  inside Arena or Avenue. It replaces only a preset it wrote and the user hasn't
+  edited, and never deletes one, so a renamed or dropped preset stays on users'
+  disks: keep the names stable. `STOATWORKS_ARENA_PRESETS=off` stops it.
+  `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are vendored by
+  the kit's `sync.sh`: fix the master, never here.
+- Names are file names: Arena drops commas from a listed name, and the kit's
+  `build` refuses one.
+- In Arena 7.29 on macOS all six were listed, recalled exactly and drawn as
+  stills, never watched moving.
 
 ---
 

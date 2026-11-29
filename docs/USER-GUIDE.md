@@ -21,7 +21,7 @@ eight buckets, poured from the top left. The blue ring is the bright one of the 
 because the plate barely sees the orange ones; each ghost in the spiral is one frame's worth of
 the ring's orbit, at the density of the fraction of the half second it spent there.*
 
-> **Before you rely on this:** released at **v0.1.0**, and still early days. The plate is measured
+> **Before you rely on this:** this is **v0.1.1**, and it's still early days. The plate is measured
 > rather than asserted, by a harness that drives the real plugin class and reads each claim back
 > out of the picture it made, at two rasters: pure red, green and blue expose the plate in the
 > ratio of the computed spectral weights to 3e-6 under each light (in daylight red 0.074, green
@@ -32,14 +32,19 @@ the ring's orbit, at the density of the fraction of the half second it spent the
 > along the drain axis is a + b√s with a and b what the drainage law says; a take stops changing
 > on exactly the frame Exposure seconds after the event; a resize mid-exposure carries the
 > exposure across; and seven faults put in on purpose are shown to make those checks fail. All 15
-> controls are shown to change the picture. It has **never been loaded into Resolume on macOS**:
-> the one host it's run in there is the fleet's own test host, `oxbow`, for 120 frames.
-> On Windows, a build of this source loads, registers and renders in Resolume Arena 7.27.1, with
+> controls are shown to change the picture. From v0.1.1 the harness also shows that a frame drawn
+> three times makes the same plate as one drawn once, that the switch onto Resolume's clock and an
+> Exposure moved every frame both keep the window, and that Mix 0 is the clip exactly, alpha and
+> all. On macOS, Resolume has only driven v0.1.1 through Arena's REST API: it loads in Arena 7.29,
+> and its six presets are listed, each recalls exactly, and each was drawn there as a still on a
+> test picture, never watched moving. The fleet's own test host, `oxbow`, has run it for 120
+> frames.
+> On Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with
 > every control matching what the plugin declares, on software rendering (win-lab, Mesa
 > llvmpipe, no GPU), so that says nothing about a GPU. The gate's picture is a still, so it
 > couldn't show Exposure acting (a still integrates to the same plate at any window) and it never
 > presses Take. The harness's `--ghost`, `--bucket` and `--take` checks measure both from the
-> picture.
+> picture. v0.1.1 on Windows: WINDOWS_PENDING.
 > Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
@@ -141,7 +146,8 @@ each control below.
 silver image over black japanned iron, warm; an ambrotype the same silver over black glass, a
 little cooler and darker in the plate; a negative is the glass itself on a light box, so density
 is dark where the tintype is bright. The silver's density is the same in all three, and only the
-presentation changes. The output is opaque whatever the clip's alpha, because a plate is.
+presentation changes. At Mix 1 the output is opaque whatever the clip's alpha, because a plate
+is; Mix fades back to the clip's own transparency (see Mix).
 
 **Light:** **Daylight**, **Tungsten** or **Flash**; Daylight by default. Each is a Planckian
 radiator at the CIE's colour temperature (6504 K, the correlated colour temperature of D65;
@@ -171,7 +177,10 @@ is 1 s, 0.625 is 2 s, 0.75 is 4 s, 1 is 16 s, exactly, so a window stated as a m
 lands on the frame it should. The plate's exposure is the **mean** over the window, so a still
 subject reads the same at any exposure and only what moves is diluted; a strobing light reads as
 its average. Changing Exposure keeps what's already in the ring: the old buckets fall out of the
-new window by the window's own rule.
+new window by the window's own rule. From v0.1.1 that holds while Exposure is moving, too:
+drag it, automate it or put an LFO on it and the window stays full, because a bucket closes once
+it's a bucket's width old. Before, every change of Exposure closed a bucket, so on Resolume's
+clock a moving Exposure shrank the ghosts to a few frames.
 
 **Mode:** **Continuous** or **Take**; Continuous by default. Continuous is the sliding window: the
 plate always shows the last Exposure seconds. Take caps the lens: switching to it blanks the
@@ -226,9 +235,54 @@ on a near-black plate; warm is the brown of an old tintype. On the negative it w
 plate's exposure toward the corners, applied before the curve, so the corners darken the way a
 slow lens on a big plate did.
 
-**Mix:** the plate against the untouched clip, **0 to 1**; **1 by default**. Zero is the clip as
-it arrived, alpha included; anything above zero is opaque. The ring keeps integrating underneath
-whatever Mix says.
+**Mix:** the plate against the untouched clip, **0 to 1**; **1 by default**. Zero is exactly the
+clip as it arrived, transparency included; one is the plate, opaque. In between, colour and alpha
+both fade, so a transparent part of the clip is partly transparent. The ring keeps integrating
+underneath whatever Mix says. Before v0.1.1 Mix ignored alpha, so a transparent clip at Mix 0
+came out opaque black.
+
+---
+
+## Presets in Resolume's preset menu
+
+From v0.1.1, Resolume's own preset menu, the dropdown at the top of the effect's panel, has six
+presets for SW Wetplate. Wetplate has no Preset control of its own, so all six are Arena-only.
+Each sets **Plate**, **Light**, **Development**, **Sensitivity**, **Exposure**, **Pour**,
+**Coating Var**, **Bare Edge**, **Defects**, **Tone** and **Vignette**:
+
+- **Studio Tintype**: the plugin's defaults, named, so there's always a way back. A tintype in
+  daylight at gamma 1.2, half a second of exposure, poured from the top left with a modest drain,
+  3.6% of bare edge, twelve defects, Tone 0.45 and a 30% vignette.
+- **Ambrotype Glass**: the ambrotype plate with a longer exposure, a full second, and a little
+  more development (gamma 1.29), poured from the top right. A gentler drain (Coating Var 0.30), a
+  narrower bare edge (2.4%), seven defects, a cooler silver (Tone 0.2) and a 34% vignette.
+- **Glass Negative**: the negative on its light box at the default development and half a second,
+  with a lighter drain (Coating Var 0.24), a narrow bare edge (1.8%), ten defects, Tone 0.2 and no
+  vignette.
+- **Long Exposure Ghosts**: the defaults with Exposure at two seconds, four times the default, so
+  the ghosts trail four times as far, and Sensitivity half a stop up; Tone 0.5.
+- **Battered Plate**: tungsten light and heavy development (gamma 1.58), poured from the bottom
+  right with Coating Var at full (1.2), a wide bare edge (7.2%), 38 defects, a warm silver (Tone
+  0.7) and a 51% vignette.
+- **Clean Fast Plate**: a flash exposure of a quarter of a second, with no coating variation, no
+  bare edge, no defects and no vignette: the spectral weighting on a clean tintype.
+
+`presets/arena.json`, in the source, has the exact names and values; the Plate, Exposure, Coating
+and Output sections above say what each value does. A preset with a different Exposure keeps
+what's already in the ring, as moving the slider does.
+
+No preset touches **Mode** (in Take mode the lens is capped until you press Take, so a preset that
+switched it could blank your plate), **Buckets** (a trade between memory and how steady the ghost's
+tail is, and changing it empties the ring), **Mix** or Arena's own Opacity. Take is a button Arena
+doesn't list in a preset, so no preset can press it.
+
+There's nothing to install. The first time Arena or Avenue loads Wetplate, it writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Wetplate/` (Avenue's own folders in Avenue)
+before Resolume reads that folder, so they're there on the first launch. Loaded anywhere but
+Resolume, it writes nothing. Wetplate only replaces a preset it wrote and you haven't changed:
+edit one and yours stays, delete one and it stays gone. Delete the whole `SW Wetplate` folder to
+get them all back, or set the environment variable `STOATWORKS_ARENA_PRESETS=off` to stop it
+writing anything.
 
 ---
 
@@ -249,13 +303,28 @@ Five passes a frame, and a ring of buckets kept on the GPU between frames:
    defects. Cached: it's only rendered again when something it depends on moves.
 4. **Plate.** H × 2^Sensitivity × the vignette → log₁₀ → the curve → D = h (fog + γ L c) → the
    silver's coverage a = 1 − 10^−D → silver over the plate, or the light through the negative → sRGB
-   → Mix. Alpha 1.
+   → Mix, alpha included: alpha 1 at Mix 1, the clip's own at Mix 0.
 5. **Resample**, only on a resize: the buckets are resampled into the new raster and swapped,
    never reallocated in place, so the exposure so far survives a resolution change.
 
 A frame's worth is the host's clock, clamped to [1/240, 1/4] s, with the first frame a nominal
-1/60. So a paused host clock adds nothing. A real plate would keep exposing, but the fleet's
+1/60. A real plate would keep exposing while the host's clock stood still, but the fleet's
 contract is that time is the host's.
+
+Resolume draws each moment more than once, for its preview, its output and its thumbnails, at the
+same time. From v0.1.1 only the first draw of a moment counts: the others show the same plate and
+add nothing to it, and a Take press or a Mode or Buckets change waits for the next moment. So the
+preview, the output and the thumbnails show the same plate, and opening another view doesn't
+shorten the exposure. Up to eight draws in a row at the same time are taken as repeats; past that
+the host's clock has stopped, and every draw adds 1/240 s again. Before v0.1.1 every draw added at
+least 1/240 s, so each extra view shortened the exposure, and a stopped clock went on exposing at
+1/240 s a draw from the first.
+
+For the first few frames after it loads, the plugin runs on the wall clock while it works out
+whether the host counts time in seconds or milliseconds, then it switches to the host's. From
+v0.1.1 that switch is one ordinary frame. Before, the frame it switched on went into the plate as
+a quarter of a second, so a moment after you added the effect one frame stayed burned in for an
+exposure's length.
 
 ---
 
@@ -274,6 +343,12 @@ The cost doesn't depend on what the frame holds: every pass runs every frame, an
 cached whatever the picture does. The state is (Buckets + 2) R32F frames, colour textures only;
 sixteen buckets at 4K is 570 MB. Nothing was timed inside Resolume, and nothing was timed on
 Windows.
+
+From v0.1.1 a steady frame allocates no memory (before, the coating's cache key was rebuilt as text
+every frame), and every frame hands Resolume's drawing state back exactly as it found it: the
+textures on all sixteen units, the shader, the blend settings and the clear colour used to be left
+changed. Loading and unloading the effect give it back too; loading used to clear two of
+Resolume's geometry bindings. Adding the effect takes microseconds; it used to run a shell command, 3.3 ms of work.
 
 ---
 
@@ -304,12 +379,28 @@ round.
 **The ghost's tail flickers in length.** Too few buckets: the window is exact to one bucket's
 width. Raise Buckets.
 
+**The ghosts shrink to a few frames while Exposure moves.** From v0.1.1 they shouldn't: dragging,
+automating or modulating Exposure keeps the window full. Before, every change of Exposure closed a
+bucket. If you still see it, it's a bug worth reporting, with the host and version.
+
+**The preview and the output show different plates, or the ghosts get shorter when a panel is
+open.** From v0.1.1 they shouldn't. Resolume draws the same moment again for the preview, the
+output and a thumbnail, and each of those used to count as a frame. If you still see it, it's a
+bug worth reporting, with the host and version.
+
+**One frame stays burned into the plate just after adding the effect.** That was the switch onto
+Resolume's clock, fixed in v0.1.1.
+
+**Resolume stalls for a moment when you add the effect.** From v0.1.1 it shouldn't: creating the
+effect used to start a shell command, a few milliseconds' work, and now takes microseconds.
+
 **A strobe or a flash reads dull.** The plate holds the mean over the window, so a light that's on
 a tenth of the time reads a tenth as bright. Shorten Exposure to catch a flash, or accept the
 average, which is what a plate did.
 
-**The clip's transparency is gone.** The plate is opaque above Mix 0. Lower Mix to see the clip's
-own alpha again.
+**The clip's transparency is gone.** The plate is opaque at Mix 1. Lower Mix: in between, the
+clip's transparency fades back in, and at 0 it's the clip exactly. Before v0.1.1 the output was
+opaque at every Mix.
 
 **SW Wetplate isn't in the effects browser.** Check the folder under Installing, and that
 Resolume was restarted.
@@ -323,15 +414,23 @@ Windows  %LOCALAPPDATA%\wetplate\logs\wetplate.YYYY-MM-DD.log
 ```
 
 It records the GL vendor, renderer and version at load, which pass failed if one did, and at
-frame 60 the host's clock and the unit the plugin decided it's in.
+frame 60 the host's clock and the unit the plugin decided it's in. From v0.1.1 the folder and the
+file are made when the plugin first sets up its graphics, not when Resolume creates it (inside
+Resolume, the first instance's line about the presets can make them earlier), and on macOS a quote
+in your home folder's name no longer stops the log being written.
 
 ---
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS.** Everything numeric was compiled, rendered and measured
-  offline against the real plugin class in a headless CGL context, plus an `oxbow` load. What the
-  host's clock does to the bucket grid over a long session is untested there.
+- **In Resolume, only driven through Arena's REST API.** On macOS, v0.1.1 loads in Arena 7.29 and
+  its six presets are listed, recalled exactly and drawn as stills on a test picture; nobody has
+  watched it moving in Arena's window. Everything numeric was compiled, rendered and measured
+  offline against the real plugin class in a headless CGL context, plus an `oxbow` load, and the
+  v0.1.1 fixes are proven by that harness, not in Resolume. What Resolume's clock does to the
+  bucket grid over a long session is unwatched. v0.1.1 on Windows: WINDOWS_PENDING.
+- **Thumbnails at another size are unchecked.** If Resolume draws a thumbnail at a different size
+  through the same instance, the plate would be resampled on every draw.
 - **The sensitivity curve is digitised from a figure, not taken from a table.** It's the 40/60
   bromide/iodide curve of Hertel, Skladnikiewitz and Schmidt, "The Wet Collodion Process — a
   Scientific Approach" (IS&T's 50th Annual Conference, 1997), Figure 4, read off the plot at 10 nm
@@ -358,7 +457,8 @@ frame 60 the host's clock and the unit the plugin decided it's in.
 - **Checked at 320 × 180 and 1280 × 720** in the harness, and only timed at 4K.
 - **Only ever run on an Apple M4 Max**, although the macOS build contains an Intel slice. On
   Windows, see the note at the top of this guide.
-- **No presets**, no seed control, and no OpenFX version.
+- **No Preset control**: the six presets are only in Resolume's own menu. No seed control, and no
+  OpenFX version.
 - **There's a browser demo** at [wetplate-demo.stoatworks-labs.com](https://wetplate-demo.stoatworks-labs.com/).
   It's a port to a web page, not the plugin: the shaders run in WebGL2 and the ring's bookkeeping
   is rewritten in JavaScript. The page lists what it doesn't reproduce.

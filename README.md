@@ -5,10 +5,12 @@
 > asserted: an offline harness drives the real plugin code on a synthetic clock and reads each
 > claim back out of the picture (the colour weights, the ghosts, the curve, the drainage, the
 > take and a resize mid-exposure), with seven negative controls to prove each check can fail.
-> It has **never been loaded into Resolume on macOS**; there it's loaded by
+> In Resolume on macOS it's only been driven through Arena's REST API: v0.1.1 loads in Arena
+> 7.29, and its six presets are listed, recalled exactly and drawn there as stills on a test
+> picture, never watched moving. On macOS it's also loaded by
 > [oxbow](https://github.com/stoatworks-labs/oxbow), which is a real FFGL host but isn't
-> Resolume. On Windows it has run in Resolume Arena 7.27.1, on software rendering. The numbers
-> are under [Status](#status).
+> Resolume. On Windows v0.1.0 ran in Resolume Arena 7.27.1, on software rendering; v0.1.1 on
+> Windows: WINDOWS_PENDING. The numbers are under [Status](#status).
 
 A collodion wet plate as an FFGL effect for [Resolume](https://resolume.com) Arena and
 Avenue. It's blue-sensitive, seconds long and poured by hand, so your clip comes out looking
@@ -129,15 +131,76 @@ a few defects, and slightly warm. It's half a second rather than the seconds a r
 took, because on Resolume's demo clips a full second turned every fast loop into streaks.
 `Exposure` goes up to 16 s for a still subject.
 
+## Presets in Resolume's preset menu
+
+From v0.1.1, Resolume's own preset menu (the dropdown at the top of the effect's panel) has six
+presets for SW Wetplate. Wetplate has no Preset control, so all six are Arena-only. Each sets
+the Plate group, Exposure, the Coating group, Tone and Vignette:
+
+- **Studio Tintype**: the defaults, named, so there's always a way back. A tintype in daylight,
+  half a second of exposure, poured from the top left.
+- **Ambrotype Glass**: the ambrotype plate with a longer exposure (a second), a little more
+  development, poured from the top right with a gentler drain, a cooler silver and fewer
+  defects.
+- **Glass Negative**: the negative on its light box, with a lighter drain, a narrow bare edge
+  and no vignette.
+- **Long Exposure Ghosts**: the defaults with two seconds of exposure and half a stop more
+  sensitivity, for longer trails.
+- **Battered Plate**: tungsten light, heavy development (γ 1.58), poured from the bottom right
+  with the coating variation at full, a wide bare edge, 38 defects, a warm silver and a heavy
+  vignette.
+- **Clean Fast Plate**: a flash exposure of a quarter of a second, with no coating variation,
+  no bare edge, no defects and no vignette.
+
+`presets/arena.json` has the exact names and values; the
+[user guide](docs/USER-GUIDE.md) says what each control does.
+
+There's nothing to install: the first time Arena or Avenue loads Wetplate, it writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Wetplate/` (Avenue's own folders in Avenue)
+before Resolume reads that folder. Loaded anywhere but Resolume, it writes nothing. No preset
+touches Mode (in Take mode the lens stays capped until Take is pressed, so a preset that
+switched it could blank your plate), Buckets (a memory and quality trade-off, and changing it
+empties the ring), Mix or Arena's Opacity. Take is a button Arena doesn't list, so no preset
+can press it. Wetplate only replaces a preset it wrote and you haven't changed: edit one and
+yours stays, delete one and it stays gone. Delete the `SW Wetplate` folder to get them all
+back, or set `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
+
 ## Status
 
-**v0.1.0, and still early days (24 September 2026).**
+**v0.1.1, and still early days.** v0.1.0 came out on 24 September 2026. v0.1.1 adds the
+presets above, and:
+
+- Preview, output and thumbnails show the same plate. Resolume draws each moment more than
+  once, and every draw used to count as a new frame: each extra view shortened the exposure,
+  and a Take press or a Mode or Buckets change fired again on every draw. Now a frame counts
+  once, however many times Resolume draws it.
+- Adding the effect no longer burns one frame into the plate. A moment after it started, when
+  the plugin switched from the wall clock to Resolume's, one frame went in as a quarter of a
+  second and stayed there for an exposure's length.
+- Automating or dragging Exposure no longer shrinks the ghosts to a few frames. A bucket of the
+  window now closes once it's a bucket's width old, not whenever Exposure re-grids the window,
+  which on Resolume's clock was every change.
+- Mix fades back to the clip including its transparency, so Mix 0 is exactly the clip. Mix 1 is
+  still an opaque plate. Before, a transparent clip at Mix 0 came out opaque black.
+- Adding the effect no longer runs a shell command (3.3 ms), and the log works when your home
+  folder's name contains a quote. Inside Resolume the first instance also writes the presets
+  above.
+- It leaves Resolume's drawing state exactly as it found it after every frame and when it loads
+  and unloads, and allocates no memory on a frame.
+
+**macOS, v0.1.1 in Resolume Arena 7.29**: Resolume has only driven it through its REST API. It
+loads, and every one of the six presets is listed under SW Wetplate and recalls exactly the
+values `presets/arena.json` asks for, read back through the API. Each was drawn there as a
+still on a test picture; none was watched moving, so the ghosts, the take and the fixes above
+are proven by the harness, not in Resolume.
 
 ### Measured offline, on macOS
 
 `tools/verify.sh` passes on this Mac (M4 Max, macOS 26.4) against a fresh universal Release
-build, running every check at two rasters, 320×180 and 1280×720. Here's what it shows, in
-numbers:
+build, running every check at two rasters, 320×180 and 1280×720. From v0.1.1 that's fourteen
+checks, run again on Apple's software renderer; the original eight run once more with every
+frame drawn three times at one host time, as Arena draws; then the first constructor alone, and
+the presets. Here's what it shows, in numbers:
 
 | check | result |
 | --- | --- |
@@ -149,6 +212,15 @@ numbers:
 | `--take` | the plate reads exactly 0 before the take, changes on all 29 frames of the exposure, and from the frame Exposure seconds after the event is bit-identical for 41 frames |
 | `--resize` | 30 frames of white, a resize to 1.5× and back, 30 of black: every pixel reads the exposure so far, 0.5, **exactly** (tolerance 4e-6) |
 | `--negative` | six perturbed models — luma weights, one-frame integration, linear drainage, γ × 0.8, a resize that clears, a take that never ends — each **fails** its check |
+| `--repeats` | from v0.1.1: the moving card with every frame drawn three times at one host time, against drawn once, 60 frames, in declared seconds and in Resolume's milliseconds through the unit vote: **0** of 180 draws beyond 4 ulp + 2⁻²⁴ of the instant drawn once, and the ring's seconds equal after every instant. v0.1.0: 179 of 180 out (worst 7.4/255), the seconds different after all 60 |
+| `--handover` | from v0.1.1: on Resolume's clock (milliseconds from 1e5 s, the unit voted on frame 4), a square moving 2 px a frame for 15 frames: the ring holds **0.250000 s**, fifteen frames' worth, and every column reads (frames covered) / 15 within 8e-8, drawn once or three times. v0.1.0: 0.483 s (0.596 s drawn three times) |
+| `--automate` | from v0.1.1: Exposure moved every frame at host time 1e5 s, by an LFO and by a drag from 0.5 s to 1 s: the window never falls below Exposure less a bucket and a frame (closest **+0.033 s**), and under the LFO the picture stays within the `--bucket` bound of the exact box mean (0.133 against 0.167). v0.1.0: 0.30 s short, and 0.80 off |
+| `--alpha` | from v0.1.1: a keyed still: alpha **1** everywhere at Mix 1; at Mix 0 the output is the input, alpha and all, and at Mix 0.5 the premultiplied mix of the two, both **exactly**. v0.1.0: opaque at Mix 0 (worst 1.00) |
+| `--alloc` | from v0.1.1: **0** heap allocations by the plugin over 30 steady frames, the GL driver's own not counted. v0.1.0: 30 |
+| `--glstate` | from v0.1.1: after six draws, **0** items of the host's GL state left changed, from a default host and from a dirty one (textures on all sixteen units, a program, a vertex array, blend and scissor on), and the dirty host's picture is the default host's; InitGL and DeInitGL leave **0** on both hosts too. v0.1.0: 8 and 128 left changed; before InitGL was wrapped it left 2 on the dirty host (the vertex array and the array buffer) |
+| `--repeat 3` | from v0.1.1: the original eight checks (`--spectral` to `--negative`) pass again at 320×180 with every frame drawn three times. On v0.1.0's code `--ghost` (a 0.75 s window for 0.5 s), `--bucket` and `--resize` failed |
+| `--construct` | from v0.1.1: the first constructor takes **11–17 µs** (bound 1 ms) and makes no log folder; InitGL makes it, through a path with a quote in it. v0.1.0: 3,262 µs, and no log under a quoted path |
+| Arena presets | from v0.1.1: the preset XML compiled in is what `presets/arena.json` says (the preset kit's `build . --check`) |
 | mutation | one character of the shipped GLSL (`sqrt( s ) - 2.0 / 3.0` → `sqrt( s ) + 2.0 / 3.0` in the coating) was caught by `--drainage`, then reverted |
 | `tools/sweep.py` | all **15** controls measurably change the picture (Take under Take mode) |
 | shaders | all 6, as the plugin assembles them, compile through `glslc`; no GLSL 4.10 reserved word as an identifier |
@@ -165,10 +237,12 @@ Sixteen buckets at 4K is 570 MB. These are macOS figures only.
 
 ### Not established
 
-It has **never been loaded into Resolume on macOS**. Everything above was compiled, rendered
-and measured offline against the real plugin class in a headless CGL context, plus an
-`oxbow` load, and every check also passes on Apple's software renderer
-(`WTTEST_RENDERER=software`), which is what CI's macOS runner has.
+**In Resolume on macOS it's only been driven through Arena's REST API** (above): it loads,
+and its presets list, recall and draw as stills. Everything in the table was compiled,
+rendered and measured offline against the real plugin class in a headless CGL context, plus
+an `oxbow` load, and every check also passes on Apple's software renderer
+(`WTTEST_RENDERER=software`), which is what CI's macOS runner has. CI itself runs only the
+original eight checks at 320×180; the v0.1.1 checks run in `tools/verify.sh`, not in CI.
 
 **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-24): the
 v0.1.0 DLL loads from Extra Effects and registers as `SW Wetplate` / `WT01` / effect, all 21
@@ -178,13 +252,17 @@ because the gate's carrier is a still, and a still integrates to the same plate 
 (a Buckets change resets a ring that refills with the same still before the probe reads it).
 Take is an event the gate can't press. The harness's `--ghost`, `--bucket` and `--take`
 checks measure all three from the picture. Software rendering says nothing about a GPU or
-about speed.
+about speed. v0.1.1 on Windows: WINDOWS_PENDING.
 
-What the host's clock does to the bucket grid over a long session hasn't been tested. The
-look has been seen on a synthetic card and on Resolume's bundled demo clips through
-`wttest --pipe` (the project video), but never on camera footage of people or places, which
-is where a blue-blind plate would show most. There's no OpenFX port and there are no
-presets. There is a [user guide](https://stoatworks-labs.com/software/wetplate/guide/). The
+What Resolume's clock does to the bucket grid over a long session hasn't been watched: the
+harness runs the plugin at Resolume's order of host time (1e5 s, and in milliseconds through
+the unit vote), but only for a few seconds of frames. Changing Buckets or Mode still empties
+the ring. If Resolume draws thumbnails at a different size through the same instance, the
+plate would be resampled on every draw; that hasn't been checked. The look has been seen on a
+synthetic card and on Resolume's bundled demo clips through `wttest --pipe` (the project
+video), but never on camera footage of people or places, which is where a blue-blind plate
+would show most. There's no OpenFX port, and no Preset control: the six presets live only in
+Resolume's own menu. There is a [user guide](https://stoatworks-labs.com/software/wetplate/guide/). The
 browser demo below runs the plugin's shaders; its ring, window and take are a port that only
 a reader checks, and its sum pass is the page's own.
 
@@ -200,9 +278,13 @@ it anyway, shows the compiler's refusal on screen, and sums the same buckets in 
 order with a one-bucket pass of its own, drawn additively. The CPU half (the clock, the ring
 of bucket sums and its window, the take, the resample on a resize, the control laws in
 `Controls.cpp`, the weights in `Spectral.h`) is a hand port to JavaScript, and nothing checks
-a port except a person reading it. Driven frame by frame on the same 31 frames of colour bars
+a port except a person reading it. From v0.1.1 the port carries the repeat guard (a frame
+whose clock hasn't moved adds nothing), Take, Mode and Buckets waiting for a frame that moves,
+and the rule that closes a bucket once it's a bucket's width old; the page's Mix fades alpha,
+because its shaders are the plugin's. Driven frame by frame on the same 31 frames of colour bars
 at 960×540, the page and `wttest --pipe --fps 60` agree to within 1/255 on every pixel of
-frame 30 (measured once, 2026-09-24, SwiftShader against Metal GL). `demo/vendor/` is the
+frame 30 (measured once, 2026-09-24, on v0.1.0, SwiftShader against Metal GL).
+`demo/vendor/` is the
 shared kit from `stoatworks-backend/resolume-demo`, and a push to main redeploys the Worker.
 
 ## Build
@@ -230,6 +312,10 @@ The offline harness renders the real plugin class headless, on a synthetic 60 fp
 ./build/wttest --spectral --ghost --bucket             # each claim, measured
 ./build/wttest --curve --drainage --take --resize
 ./build/wttest --negative                              # and the checks can fail
+./build/wttest --repeats --handover --automate         # repeat draws, Resolume's clock, automation
+./build/wttest --alpha --alloc --glstate               # Mix's alpha, no allocation, the host's GL state
+./build/wttest --ghost --repeat 3                      # any check with every frame drawn 3 times
+./build/wttest --construct                             # alone: the first constructor
 ./build/wttest --bench                                 # 720p, 1080p, 4K, and the state held
 python3 tools/sweep.py                                 # no control is silently dead
 python3 tools/spectral_weights.py --check              # the weights recompute
@@ -245,6 +331,11 @@ ffmpeg -i in.mov -f rawvideo -pix_fmt rgba - \
   | ./build/wttest --pipe --size 1920x1080 --fps 30 --script cues.txt \
   | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -i - out.mov
 ```
+
+The presets in Resolume's menu are written by hand in `presets/arena.json`.
+`arena_presets.py build .`, from the fleet's preset kit
+(stoatworks-backend/resolume-presets), turns that into the XML under `presets/arena/`, which
+is committed and compiled into the plugin, and `tools/verify.sh` checks it is current.
 
 [`CLAUDE.md`](CLAUDE.md) has the full command reference, and [`AGENTS.md`](AGENTS.md) the
 model and the traps.
