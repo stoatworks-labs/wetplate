@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Battered Plate" uniqueId="WT01" className="SW Wetplate">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Wetplate" type="DryWetEffect" uniqueTypeId="WT01" uniqueId="5763800840456" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Wetplate" type="FFGLEffect" uniqueTypeId="WT01" uniqueId="6758951151989" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamChoice name="Plate" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamChoice name="Light" T="FLOAT" default="0" value="1" storeChoices="0"/>
+        <ParamRange name="Development" T="DOUBLE" default="0.5" value="0.7">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Sensitivity" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Exposure" T="DOUBLE" default="0.375" value="0.375">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Pour" T="FLOAT" default="0" value="3" storeChoices="0"/>
+        <ParamRange name="Coating Var" T="DOUBLE" default="0.3499999940395355" value="1">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Bare Edge" T="DOUBLE" default="0.30000001192092896" value="0.6">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Defects" T="DOUBLE" default="0.25" value="0.8">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Tone" T="DOUBLE" default="0.44999998807907104" value="0.7">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Vignette" T="DOUBLE" default="0.3499999940395355" value="0.6">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="WT01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

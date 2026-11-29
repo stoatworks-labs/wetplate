@@ -31,6 +31,23 @@
 		wttest --resize                 a resize mid-exposure carries the
 		                                exposure so far across, both ways
 		wttest --negative               every check above can FAIL
+		wttest --repeats                every frame drawn three times at one
+		                                host time is the picture drawn once,
+		                                under the declared clock and Arena's
+		wttest --handover               on Arena's clock (ms, voted), the
+		                                frame the unit is settled on weighs
+		                                one frame, and the exposure so far
+		                                stays in the window
+		wttest --automate               Exposure moved every frame (an LFO,
+		                                a drag) at host time 1e5 s keeps its
+		                                window
+		wttest --alpha                  the plate is opaque; Mix fades back
+		                                to the source, alpha included
+		wttest --alloc                  no heap allocation on a steady frame
+		wttest --glstate                the host's GL state survives every
+		                                draw, default and dirty hosts
+		wttest --construct              the first constructor takes
+		                                microseconds and touches no disk
 		wttest --names                  nothing the host will truncate
 		wttest --bench                  the render cost and the state held
 		wttest --dump-shaders DIR       the exact GLSL the plugin compiles
@@ -54,6 +71,9 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
+#include <dlfcn.h>
+#include <execinfo.h>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -61,14 +81,110 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
+
+//---------------------------------------------------------------------------
+// The C++ heap allocations the PLUGIN makes, counted while `g_countNews` is
+// on: the harness links the plugin's objects, so this replaces the plugin's
+// operator new too. For --alloc. Apple's GL stack is C++ underneath and
+// allocates inside a draw call (its encoders, its texture heap), which is
+// the driver's business and not the plugin's churn, so an allocation with a
+// GL or Metal library anywhere on its stack is not counted.
+//---------------------------------------------------------------------------
+namespace
+{
+std::atomic< long > g_news { 0 };
+std::atomic< bool > g_countNews { false };
+thread_local bool g_inCount = false;
+
+bool fromTheDriver()
+{
+	void* frames[ 32 ];
+	const int n = backtrace( frames, 32 );
+	for( int i = 2; i < n; ++i )
+	{
+		Dl_info info;
+		if( dladdr( frames[ i ], &info ) == 0 || info.dli_fname == nullptr )
+			continue;
+		const char* name = info.dli_fname;
+		if( std::strstr( name, "OpenGL" ) || std::strstr( name, "GLEngine" ) || std::strstr( name, "AGX" ) || std::strstr( name, "Metal" ) || std::strstr( name, "libGL" ) )
+			return true;
+	}
+	return false;
+}
+
+void* countedNew( std::size_t size )
+{
+	if( g_countNews.load( std::memory_order_relaxed ) && !g_inCount )
+	{
+		g_inCount = true;
+		if( !fromTheDriver() )
+			g_news.fetch_add( 1, std::memory_order_relaxed );
+		g_inCount = false;
+	}
+	void* p = std::malloc( size != 0 ? size : 1 );
+	if( p == nullptr )
+		throw std::bad_alloc();
+	return p;
+}
+} // namespace
+void* operator new( std::size_t size )
+{
+	return countedNew( size );
+}
+void* operator new[]( std::size_t size )
+{
+	return countedNew( size );
+}
+void* operator new( std::size_t size, const std::nothrow_t& ) noexcept
+{
+	try
+	{
+		return countedNew( size );
+	}
+	catch( ... )
+	{
+		return nullptr;
+	}
+}
+void* operator new[]( std::size_t size, const std::nothrow_t& ) noexcept
+{
+	try
+	{
+		return countedNew( size );
+	}
+	catch( ... )
+	{
+		return nullptr;
+	}
+}
+void operator delete( void* p ) noexcept
+{
+	std::free( p );
+}
+void operator delete[]( void* p ) noexcept
+{
+	std::free( p );
+}
+void operator delete( void* p, std::size_t ) noexcept
+{
+	std::free( p );
+}
+void operator delete[]( void* p, std::size_t ) noexcept
+{
+	std::free( p );
+}
 
 namespace
 {
@@ -447,6 +563,21 @@ void apply( Wetplate& p, const Knobs& k )
 }
 
 //---------------------------------------------------------------------------
+// The host's draw pattern and clock, for every session (`--repeat`,
+// `--host-clock ms`). The defaults are the harness's own: one draw per
+// instant, the clock in seconds and declared.
+//---------------------------------------------------------------------------
+int g_repeat  = 1;
+bool g_hostMs = false;
+
+/// Arena's clock, as it reaches SetTime: milliseconds from an absolute
+/// origin (~1e5 s measured in Arena 7.29), the unit never declared.
+constexpr double kHostOriginMs = 1.0e8;
+/// Wall-clock seconds between two draws of one instant under --host-clock
+/// ms (the preview, then the output, then a thumbnail): far less than a frame.
+constexpr double kRepeatSpacing = 0.002;
+
+//---------------------------------------------------------------------------
 // A session: the plugin, its input and output, and the clock that drives it.
 //---------------------------------------------------------------------------
 struct Session
@@ -458,6 +589,23 @@ struct Session
 	/// Render into an RGBA32F framebuffer rather than RGBA8. The physics
 	/// checks read float so their tolerances can be float-derived.
 	bool floatOutput = true;
+
+	/// Draws per instant, at the same host time, as Resolume draws the
+	/// preview, the output and the thumbnails.
+	int repeat = g_repeat;
+	/// Resolume's clock: SetTime in milliseconds from kHostOriginMs, the unit
+	/// left to the plugin's vote, and a wall clock the harness chooses (the
+	/// frame's own time, plus kRepeatSpacing per repeat draw) for the vote to
+	/// measure against. Off: seconds, declared, as every physics check runs.
+	bool hostMs = g_hostMs;
+	/// Seconds added to the declared clock: 1e5 is Resolume's order of
+	/// magnitude, where the grid's cell indices are in the millions.
+	double hostStart = 0.0;
+
+	/// Called just before and just after every draw (every repeat), inside
+	/// the host's framebuffer binding: --glstate's host, --repeats' reader.
+	std::function< void() > beforeDraw;
+	std::function< void() > afterDraw;
 
 	GLuint sourceTexture = 0;
 	GLuint outputTexture = 0;
@@ -525,15 +673,33 @@ struct Session
 		//A synthetic clock, and it has to be synthetic: left to the wall
 		//clock the harness renders a hundred frames in a few milliseconds
 		//and nothing is ever in the window. The unit is declared, not
-		//inferred.
-		plugin.SetClockScaleForTest( 1.0 );
-		plugin.SetTime( static_cast< double >( frame ) / fps );
+		//inferred -- unless the session is Resolume's (hostMs), when the
+		//wall clock is synthetic too and the vote runs.
+		const double seconds = static_cast< double >( frame ) / fps;
+		bool ok              = true;
+		for( int draw = 0; draw < std::max( 1, repeat ) && ok; ++draw )
+		{
+			if( hostMs )
+			{
+				plugin.SetWallClockForTest( seconds + draw * kRepeatSpacing );
+				plugin.SetTime( kHostOriginMs + seconds * 1000.0 );
+			}
+			else
+			{
+				plugin.SetClockScaleForTest( 1.0 );
+				plugin.SetTime( hostStart + seconds );
+			}
 
-		glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-		glViewport( 0, 0, width, height );
-		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-		const bool ok = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+			glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+			glViewport( 0, 0, width, height );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( beforeDraw )
+				beforeDraw();
+			ok = plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+			if( afterDraw )
+				afterDraw();
+		}
 		if( !ok )
 			std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", frame );
 		return ok;
@@ -1274,6 +1440,639 @@ std::vector< unsigned char > buildCard( int width, int height, int64_t frame )
 }
 
 //---------------------------------------------------------------------------
+// --repeats
+//
+// Resolume draws each instant two or more times (the preview, the output,
+// the thumbnails) with SetTime repeating the same time. Drawing each frame
+// three times must make exactly the plate drawing it once does: the ring's
+// seconds after every instant equal, in double; and every one of the three
+// draws of an instant (the preview and the output are the same plate) the
+// picture the instant drawn once makes. The two run side by side in one
+// context, frame for frame. Under both clocks: the harness's declared
+// seconds, and Resolume's milliseconds with the unit voted, where the wall
+// clock moves 2 ms between the draws of one instant. The moving card at the
+// defaults, 60 frames: the window fills and turns over.
+//
+// The picture's tolerance is the renderer's repeatability, not the plugin's:
+// Apple's software renderer (CI's) is not bit-repeatable from one draw to
+// the next, so the claim is 4 ulp of the value plus 2^-24, and the count of
+// values that are not bit-equal is reported beside it (0 on an accelerated
+// renderer). A repeat that moved anything moves it by far more.
+//---------------------------------------------------------------------------
+int runRepeats( int W, int H, bool quiet = false )
+{
+	if( !quiet )
+		std::printf( "repeats: the moving card at the defaults, every frame drawn 3 times at one host time against once, 60 frames, %dx%d\n", W, H );
+	int failures = 0;
+	for( const bool hostMs : { false, true } )
+	{
+		Session once, thrice;
+		once.hostMs   = hostMs;
+		once.repeat   = 1;
+		thrice.hostMs = hostMs;
+		thrice.repeat = 3;
+		std::vector< float > reference;
+		int beyond = 0, draws = 0, stateDiffers = 0;
+		size_t notBitEqual = 0;
+		double worst       = 0.0;
+		thrice.afterDraw   = [ & ] {
+			++draws;
+			const std::vector< float > picture = thrice.readBackFloat();
+			bool out                           = picture.size() != reference.size();
+			for( size_t i = 0; i < std::min( picture.size(), reference.size() ); ++i )
+			{
+				const double d = std::fabs( static_cast< double >( picture[ i ] ) - reference[ i ] );
+				notBitEqual += picture[ i ] != reference[ i ] ? 1 : 0;
+				worst = std::max( worst, d );
+				out   = out || d > 4.0 * std::fabs( reference[ i ] ) * 1.1920929e-7 + 5.9604645e-8;
+			}
+			beyond += out ? 1 : 0;
+		};
+		if( !once.begin( W, H ) || !thrice.begin( W, H ) )
+			return failures + 1;
+		for( int f = 0; f < 60; ++f )
+		{
+			const std::vector< unsigned char > card = buildCard( W, H, f );
+			if( !once.render( f, card ) )
+				return failures + 1;
+			reference = once.readBackFloat();
+			if( !thrice.render( f, card ) )
+				return failures + 1;
+			int heldOnce = 0, heldThrice = 0;
+			double secOnce = 0.0, secThrice = 0.0;
+			once.plugin.WindowForTest( heldOnce, secOnce );
+			thrice.plugin.WindowForTest( heldThrice, secThrice );
+			stateDiffers += heldOnce == heldThrice && secOnce == secThrice ? 0 : 1;
+		}
+		once.end();
+		thrice.end();
+		failures += report( beyond == 0 && stateDiffers == 0, quiet,
+		                    "%s: %d of %d draws beyond 4 ulp + 2^-24 of the instant drawn once (worst %.2e, %.1f/255; %zu values not bit-equal); the ring's seconds differ after %d of 60 instants",
+		                    hostMs ? "arena clock, ms voted" : "seconds, declared   ", beyond, draws, worst, worst * 255.0, notBitEqual, stateDiffers );
+	}
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --handover
+//
+// Resolume's clock: milliseconds from ~1e5 s, the unit voted over the first
+// frames while the plugin runs on the wall clock. The frame the unit is
+// settled on must be one ordinary frame -- not a step across the two clocks,
+// which the clamp turns into a quarter of a second -- and the exposure so far
+// must stay in the window. A square moving 2 px a frame for 15 frames, inside
+// one window (0.5 s): every column must read (frames covered) / 15, which is
+// what each frame weighing its own 1/60 s says. Drawn once and three times a
+// frame (the wall moving 2 ms between draws).
+//---------------------------------------------------------------------------
+int runHandover( int W, int H, bool quiet = false )
+{
+	const int frames = 15;
+	const int v = 2, w = 20, x0 = 6;
+	const int rowTop = H / 4;
+	if( !quiet )
+		std::printf( "handover: Arena's clock (ms from 1e5 s, unit voted, wall from 0), a %d px square at %d px/frame, frames 0..%d, %dx%d\n", w, v, frames - 1, W, H );
+	if( x0 + v * frames + w >= W || rowTop + w >= H )
+	{
+		std::printf( "   FAIL the raster is too small for the square's path\n" );
+		++g_checks;
+		++g_failures;
+		return 1;
+	}
+	int failures = 0;
+	for( const int repeat : { 1, 3 } )
+	{
+		Session s;
+		s.hostMs = true;
+		s.repeat = repeat;
+		Knobs k;
+		k.exposure = 0.5;
+		k.buckets  = 6;
+		apply( s.plugin, k );
+		s.plugin.SetProbeForTest( model::kProbeRaw );
+		if( !s.begin( W, H ) )
+			return failures + 1;
+		int settledAt = -1;
+		for( int f = 0; f < frames; ++f )
+		{
+			Picture pic = flat( W, H, 0.0 );
+			paint( pic, W, H, x0 + v * f, rowTop, x0 + v * f + w, rowTop + w, 1.0 );
+			if( !s.render( f, pic ) )
+				return failures + 1;
+			if( settledAt < 0 && s.plugin.ClockScaleForTest() != 0.0 )
+				settledAt = f;
+		}
+		const std::vector< float > out = s.readBackFloat();
+		const double scale             = s.plugin.ClockScaleForTest();
+		int held                       = 0;
+		double sec                     = 0.0;
+		s.plugin.WindowForTest( held, sec );
+		s.end();
+
+		const double tolerance = ( frames + 4 ) * kU;
+		const int row          = rowTop + w / 2;
+		double worst           = 0.0;
+		for( int c = x0 - 3; c < x0 + v * ( frames - 1 ) + w + 3; ++c )
+		{
+			int count = 0;
+			for( int f = 0; f < frames; ++f )
+				count += c >= x0 + v * f && c < x0 + v * f + w ? 1 : 0;
+			worst = std::max( worst, std::fabs( at( out, W, row, c ) - static_cast< double >( count ) / frames ) );
+		}
+		failures += report( scale == 0.001 && settledAt > 0 && settledAt < frames, quiet, "drawn %dx: the unit is voted milliseconds (scale %g) on frame %d", repeat, scale, settledAt );
+		failures += report( std::fabs( sec - frames / 60.0 ) < 1e-6, quiet, "drawn %dx: the ring holds %.6f s, %d frames' worth (want %.6f)", repeat, sec, frames, frames / 60.0 );
+		failures += report( worst <= tolerance, quiet, "drawn %dx: every frame since the first weighs the same: worst column %.2e from (frames covered) / %d (tolerance %.1e)", repeat, worst, frames, tolerance );
+	}
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --automate
+//
+// Exposure moved while the plate runs, on Resolume's order of host time
+// (1e5 s, declared, so the vote is not what is measured). Two moves: an LFO
+// of a part in 1e5 on the slider every frame, and a drag from 0.5 s to 1 s
+// over a second. Neither may collapse the window: on every frame once it has
+// filled it must hold at least Exposure less one bucket and a frame (the
+// --bucket bound), and with the LFO the picture must stay within the
+// --bucket bound of the exact 30-frame box mean. A square at 1 px a frame.
+//---------------------------------------------------------------------------
+int runAutomate( int W, int H, bool quiet = false )
+{
+	const int n = 30, wb = 5, B = 6;
+	const int w = 20, x0 = 4;
+	const int rowTop = H / 3;
+	const int last   = 119;
+	if( !quiet )
+		std::printf( "automate: Exposure moved every frame at host time 1e5 s, %d buckets, a %d px square at 1 px/frame, %dx%d\n", B, w, W, H );
+	if( x0 + last + w >= W || rowTop + w >= H )
+	{
+		std::printf( "   FAIL the raster is too small for the square's path\n" );
+		++g_checks;
+		++g_failures;
+		return 1;
+	}
+	int failures = 0;
+	const int exposureIndex = [ & ] {
+		Wetplate probe;
+		return indexOfParameter( probe, "Exposure" );
+	}();
+	for( const bool drag : { false, true } )
+	{
+		Session s;
+		s.hostStart = 1.0e5;
+		Knobs k;
+		k.exposure = 0.5;
+		k.buckets  = B;
+		apply( s.plugin, k );
+		s.plugin.SetProbeForTest( model::kProbeRaw );
+		if( !s.begin( W, H ) )
+			return failures + 1;
+		const float p0 = controls::ExposureParam( 0.5 );
+		const float p1 = controls::ExposureParam( 1.0 );
+		double shortest = 1e9, worstBox = 0.0;
+		int shortAt = -1;
+		for( int f = 0; f <= last; ++f )
+		{
+			float p = p0;
+			if( !drag )
+				p = p0 + 1e-5f * static_cast< float >( std::sin( 0.7 * f ) );
+			else if( f >= 40 && f < 100 )
+				p = p0 + ( p1 - p0 ) * static_cast< float >( f - 40 ) / 60.0f;
+			else if( f >= 100 )
+				p = p1;
+			s.plugin.SetFloatParameter( static_cast< unsigned int >( exposureIndex ), p );
+			const double exposure = controls::ExposureSeconds( p );
+
+			Picture pic = flat( W, H, 0.0 );
+			paint( pic, W, H, x0 + f, rowTop, x0 + f + w, rowTop + w, 1.0 );
+			if( !s.render( f, pic ) )
+				return failures + 1;
+			if( f < 40 )
+				continue;
+			int held   = 0;
+			double sec = 0.0;
+			s.plugin.WindowForTest( held, sec );
+			//The LFO's floor is the --bucket bound at the Exposure of the
+			//moment; a drag's is the starting Exposure's, because the ring
+			//can only grow toward a longer window as fast as time passes.
+			const double base  = drag ? 0.5 : exposure;
+			const double floor = base - base / B - 1.0 / 60.0 - 1e-9;
+			if( sec - floor < shortest )
+			{
+				shortest = sec - floor;
+				shortAt  = f;
+			}
+			if( !drag )
+			{
+				const std::vector< float > out = s.readBackFloat();
+				const int row                  = rowTop + w / 2;
+				for( int c = x0 + f - n - 2; c < x0 + f + w + 2; ++c )
+				{
+					int boxCount = 0;
+					for( int g = f - n + 1; g <= f; ++g )
+						boxCount += c >= x0 + g && c < x0 + g + w ? 1 : 0;
+					worstBox = std::max( worstBox, std::fabs( at( out, W, row, c ) - static_cast< double >( boxCount ) / n ) );
+				}
+			}
+		}
+		s.end();
+		int held   = 0;
+		double sec = 0.0;
+		if( drag )
+		{
+			failures += report( shortest >= 0.0, quiet, "drag 0.5 -> 1 s: the window never falls below 0.5 s less a bucket and a frame (closest %+.4f s, frame %d)", shortest, shortAt );
+		}
+		else
+		{
+			const double bound = static_cast< double >( wb ) / n;
+			failures += report( shortest >= 0.0, quiet, "LFO on Exposure: the window never falls below Exposure less a bucket and a frame (closest %+.4f s, frame %d)", shortest, shortAt );
+			failures += report( worstBox <= bound, quiet, "LFO on Exposure: against the exact 30-frame box mean: worst %.4f, bound %.4f", worstBox, bound );
+		}
+		(void)held;
+		(void)sec;
+	}
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --alpha
+//
+// An effect's input and output are premultiplied. The plate is opaque on
+// purpose (alpha 1 at Mix 1, a tintype has no holes), and Mix fades back to
+// the source, alpha included: at Mix 0 the output is the input exactly, at
+// Mix 0.5 it is the premultiplied mix of the two. Three bands: transparent,
+// half alpha (premultiplied), opaque. A still, 10 frames, the defaults.
+//---------------------------------------------------------------------------
+int runAlpha( int W, int H, bool quiet = false )
+{
+	if( !quiet )
+		std::printf( "alpha: a keyed still (transparent, half alpha premultiplied, opaque bands) at Mix 1, 0 and 0.5, %dx%d\n", W, H );
+	const double c[ 3 ] = { 0.8, 0.45, 0.2 };
+	Picture pic( static_cast< size_t >( W ) * H * 4 );
+	for( int y = 0; y < H; ++y )
+		for( int x = 0; x < W; ++x )
+		{
+			const double a = x < W / 3 ? 0.0 : x < 2 * W / 3 ? 0.5 : 1.0;
+			float* px      = pic.data() + ( static_cast< size_t >( y ) * W + x ) * 4;
+			for( int ch = 0; ch < 3; ++ch )
+				px[ ch ] = static_cast< float >( c[ ch ] * a );
+			px[ 3 ] = static_cast< float >( a );
+		}
+	auto run = [ & ]( float mix, std::vector< float >& out ) {
+		Session s;
+		set( s.plugin, "Mix", mix );
+		if( !s.begin( W, H ) )
+			return false;
+		for( int f = 0; f < 10; ++f )
+			if( !s.render( f, pic ) )
+				return false;
+		out = s.readBackFloat();
+		s.end();
+		return true;
+	};
+	std::vector< float > full, none, half;
+	if( !run( 1.0f, full ) || !run( 0.0f, none ) || !run( 0.5f, half ) )
+		return 1;
+
+	int failures = 0;
+	double worstFull = 0.0, worstNone = 0.0, worstHalf = 0.0;
+	for( size_t i = 0; i < pic.size(); i += 4 )
+	{
+		worstFull = std::max( worstFull, std::fabs( full[ i + 3 ] - 1.0 ) );
+		for( int ch = 0; ch < 4; ++ch )
+			worstNone = std::max( worstNone, static_cast< double >( std::fabs( none[ i + ch ] - pic[ i + ch ] ) ) );
+		for( int ch = 0; ch < 3; ++ch )
+			worstHalf = std::max( worstHalf, std::fabs( half[ i + ch ] - 0.5 * ( pic[ i + ch ] + full[ i + ch ] ) ) );
+		worstHalf = std::max( worstHalf, std::fabs( half[ i + 3 ] - 0.5 * ( pic[ i + 3 ] + 1.0 ) ) );
+	}
+	//A mix of two floats: a couple of ULPs.
+	const double tolerance = 4.0 * kU;
+	failures += report( worstFull == 0.0, quiet, "Mix 1: the plate is opaque, alpha 1 everywhere (worst %.2e)", worstFull );
+	failures += report( worstNone <= tolerance, quiet, "Mix 0: the output is the input, alpha and all (worst %.2e; the transparent band reads alpha %.3f)", worstNone, none[ ( static_cast< size_t >( H / 2 ) * W + W / 6 ) * 4 + 3 ] );
+	failures += report( worstHalf <= tolerance, quiet, "Mix 0.5: rgb and alpha are the premultiplied mix of the input and the plate (worst %.2e)", worstHalf );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
+// --alloc
+//
+// No heap allocation on a steady frame. The moving card at the defaults for
+// 100 frames; operator new counted over frames 70..99 (after the window has
+// filled, the coating is cached and the 60th frame's log line is written).
+//---------------------------------------------------------------------------
+int runAlloc( int W, int H, bool quiet = false )
+{
+	if( !quiet )
+		std::printf( "alloc: C++ heap allocations inside ProcessOpenGL on steady frames 70..99, the moving card, %dx%d\n", W, H );
+	Session s;
+	if( !s.begin( W, H ) )
+		return 1;
+	long during = 0;
+	s.beforeDraw = [ & ] {
+		g_news.store( 0 );
+		g_countNews.store( true );
+	};
+	s.afterDraw = [ & ] {
+		g_countNews.store( false );
+		during += g_news.load();
+	};
+	long counted = 0;
+	for( int f = 0; f < 100; ++f )
+	{
+		const std::vector< unsigned char > card = buildCard( W, H, f );
+		during                                  = 0;
+		if( !s.render( f, card ) )
+			return 1;
+		if( f >= 70 )
+			counted += during;
+	}
+	s.end();
+	return report( counted == 0, quiet, "%ld allocations by the plugin over 30 steady frames (%.1f a frame; the GL driver's own not counted)", counted, counted / 30.0 );
+}
+
+//---------------------------------------------------------------------------
+// --construct
+//
+// A constructor must take microseconds and touch no disk: Arena 7.29
+// constructs one plugin on a thread while it deinitialises another, and the
+// SDK's prototype is deleted mid-instantiateGL when a constructor is slow.
+// The log folder is pointed at a path that does not exist (with a quote in
+// it, as a $HOME can have); after the FIRST constructor in the process it
+// must still not exist, and after InitGL it must hold the log. The time is
+// reported against 1 ms -- microseconds claimed, a thousand of them allowed
+// on a loaded machine; the shell the old diag::init ran cost several.
+//
+// Must be the first Wetplate this process makes, so main runs it first.
+//---------------------------------------------------------------------------
+bool exists( const std::string& path )
+{
+	struct stat st;
+	return ::stat( path.c_str(), &st ) == 0;
+}
+
+int runConstruct( int W, int H )
+{
+	std::printf( "construct: the first constructor's time and what it touches on disk\n" );
+	char base[] = "/tmp/wttest-construct-XXXXXX";
+	if( ::mkdtemp( base ) == nullptr )
+		return report( false, false, "construct: a temporary folder" );
+	const std::string top    = std::string( base ) + "/it's logs";
+	const std::string logDir = top + "/wetplate";
+	::setenv( "WETPLATE_LOG_DIR", logDir.c_str(), 1 );
+
+	const auto start = std::chrono::steady_clock::now();
+	Session* session = new Session;
+	const auto end   = std::chrono::steady_clock::now();
+	const double us  = std::chrono::duration< double, std::micro >( end - start ).count();
+
+	const bool untouched = !exists( top );
+
+	bool logged = false;
+	std::vector< std::string > made;
+	if( session->begin( W, H ) )
+	{
+		if( DIR* dir = ::opendir( logDir.c_str() ) )
+		{
+			while( const dirent* entry = ::readdir( dir ) )
+				if( std::strncmp( entry->d_name, "wetplate.", 9 ) == 0 )
+					made.push_back( logDir + "/" + entry->d_name );
+			::closedir( dir );
+		}
+		logged = !made.empty();
+		session->end();
+	}
+	delete session;
+	::unsetenv( "WETPLATE_LOG_DIR" );
+	for( const std::string& file : made )
+		::unlink( file.c_str() );
+	::rmdir( logDir.c_str() );
+	::rmdir( top.c_str() );
+	::rmdir( base );
+
+	return report( untouched && us < 1000.0 && logged, false, "construct: first constructor %.0f us (< 1000); a log folder with a quote in its path %s by the constructor, %s by InitGL", us,
+	               untouched ? "untouched" : "CREATED", logged ? "created, with the log in it" : "NOT created" );
+}
+
+//---------------------------------------------------------------------------
+// --glstate
+//
+// The host's GL state survives every draw. Before each draw the context is
+// put in a state of the host's choosing; after it every difference is
+// counted by name. Two hosts:
+//
+//   default   FFGL's default bindings (every texture unit 0, unit 0 active,
+//             no program, no array), plus values the plugin has no business
+//             touching: a clear colour and the pack and unpack alignments.
+//   dirty     every binding something else -- a texture on all sixteen
+//             units the sum pass uses, unit 2 active, a program, a vertex
+//             array, an array buffer -- with blend and scissor enabled. FFGL
+//             says a host will not do this; the plugin puts it all back
+//             anyway, and the picture must be the one the default host gets.
+//
+// The defaults and Mix 0.5, over the card with its lower half at alpha one
+// half (so a blend left on would show), six frames: the first allocates
+// every buffer, the fifth opens a new bucket (and clears it).
+//---------------------------------------------------------------------------
+GLuint compileProgram()
+{
+	const char* vs = "#version 410 core\nvoid main(){ gl_Position = vec4( 0.0 ); }\n";
+	const char* fs = "#version 410 core\nout vec4 c;\nvoid main(){ c = vec4( 1.0 ); }\n";
+	const GLuint v = glCreateShader( GL_VERTEX_SHADER );
+	glShaderSource( v, 1, &vs, nullptr );
+	glCompileShader( v );
+	const GLuint f = glCreateShader( GL_FRAGMENT_SHADER );
+	glShaderSource( f, 1, &fs, nullptr );
+	glCompileShader( f );
+	const GLuint p = glCreateProgram();
+	glAttachShader( p, v );
+	glAttachShader( p, f );
+	glLinkProgram( p );
+	glDeleteShader( v );
+	glDeleteShader( f );
+	return p;
+}
+
+int runGlState( int W, int H, bool quiet = false )
+{
+	constexpr int kUnits              = model::kMaxBuckets;
+	constexpr GLfloat kHostClear[ 4 ] = { 0.25f, 0.5f, 0.75f, 1.0f };
+	constexpr GLint kHostPack         = 8;
+	constexpr GLint kHostUnpack       = 2;
+	if( !quiet )
+		std::printf( "glstate: the host's GL state after every draw, a default host and a dirty one, %dx%d\n", W, H );
+
+	GLuint hostTextures[ kUnits ] = {};
+	glGenTextures( kUnits, hostTextures );
+	for( GLuint t : hostTextures )
+	{
+		glBindTexture( GL_TEXTURE_2D, t );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	}
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	const GLuint hostProgram = compileProgram();
+	GLuint hostVAO = 0, hostBuffer = 0;
+	glGenVertexArrays( 1, &hostVAO );
+	glGenBuffers( 1, &hostBuffer );
+
+	auto keyedCard = [ & ]( int frame ) {
+		std::vector< unsigned char > img = buildCard( W, H, frame );
+		for( int y = H / 2; y < H; ++y )
+			for( int x = 0; x < W; ++x )
+			{
+				unsigned char* px = img.data() + ( static_cast< size_t >( y ) * W + x ) * 4;
+				for( int ch = 0; ch < 3; ++ch )
+					px[ ch ] = static_cast< unsigned char >( px[ ch ] / 2 );
+				px[ 3 ] = 128;
+			}
+		return img;
+	};
+
+	struct Host
+	{
+		const char* name;
+		bool dirty;
+	};
+	const Host hosts[] = { { "default", false }, { "dirty  ", true } };
+
+	int failures = 0;
+	std::vector< float > pictures[ 2 ];
+	for( int h = 0; h < 2; ++h )
+	{
+		const Host& host = hosts[ h ];
+		std::map< std::string, int > leaks;
+		int draws = 0;
+
+		Session session;
+		GLint wantFBO = 0;
+		session.beforeDraw = [ & ] {
+			while( glGetError() != GL_NO_ERROR )
+			{
+			}
+			glGetIntegerv( GL_FRAMEBUFFER_BINDING, &wantFBO );
+			glClearColor( kHostClear[ 0 ], kHostClear[ 1 ], kHostClear[ 2 ], kHostClear[ 3 ] );
+			glPixelStorei( GL_PACK_ALIGNMENT, kHostPack );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, kHostUnpack );
+			for( int unit = kUnits - 1; unit >= 0; --unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glBindTexture( GL_TEXTURE_2D, host.dirty ? hostTextures[ unit ] : 0 );
+			}
+			glActiveTexture( host.dirty ? GL_TEXTURE2 : GL_TEXTURE0 );
+			glUseProgram( host.dirty ? hostProgram : 0 );
+			glBindVertexArray( host.dirty ? hostVAO : 0 );
+			glBindBuffer( GL_ARRAY_BUFFER, host.dirty ? hostBuffer : 0 );
+			if( host.dirty )
+			{
+				glEnable( GL_BLEND );
+				glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA );
+				glBlendEquation( GL_FUNC_ADD );
+				glEnable( GL_SCISSOR_TEST );
+				glScissor( 0, 0, W, H );
+			}
+			else
+			{
+				glDisable( GL_BLEND );
+				glBlendFunc( GL_ONE, GL_ZERO );
+				glDisable( GL_SCISSOR_TEST );
+			}
+		};
+		session.afterDraw = [ & ] {
+			++draws;
+			GLint v            = 0;
+			GLfloat clear[ 4 ] = {};
+			if( glGetError() != GL_NO_ERROR )
+				++leaks[ "GL error" ];
+			glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &v );
+			if( v != wantFBO )
+				++leaks[ "draw framebuffer" ];
+			glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &v );
+			if( v != wantFBO )
+				++leaks[ "read framebuffer" ];
+			GLint viewport[ 4 ] = {};
+			glGetIntegerv( GL_VIEWPORT, viewport );
+			if( viewport[ 0 ] != 0 || viewport[ 1 ] != 0 || viewport[ 2 ] != W || viewport[ 3 ] != H )
+				++leaks[ "viewport" ];
+			glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+			if( std::memcmp( clear, kHostClear, sizeof( clear ) ) != 0 )
+				++leaks[ "clear colour" ];
+			glGetIntegerv( GL_PACK_ALIGNMENT, &v );
+			if( v != kHostPack )
+				++leaks[ "pack alignment" ];
+			glGetIntegerv( GL_UNPACK_ALIGNMENT, &v );
+			if( v != kHostUnpack )
+				++leaks[ "unpack alignment" ];
+			if( glIsEnabled( GL_BLEND ) != ( host.dirty ? GL_TRUE : GL_FALSE ) )
+				++leaks[ "blend enable" ];
+			glGetIntegerv( GL_BLEND_SRC_RGB, &v );
+			if( v != ( host.dirty ? GL_SRC_ALPHA : GL_ONE ) )
+				++leaks[ "blend function" ];
+			if( glIsEnabled( GL_SCISSOR_TEST ) != ( host.dirty ? GL_TRUE : GL_FALSE ) )
+				++leaks[ "scissor enable" ];
+			glGetIntegerv( GL_CURRENT_PROGRAM, &v );
+			if( static_cast< GLuint >( v ) != ( host.dirty ? hostProgram : 0u ) )
+				++leaks[ "program" ];
+			glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &v );
+			if( static_cast< GLuint >( v ) != ( host.dirty ? hostVAO : 0u ) )
+				++leaks[ "vertex array" ];
+			glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &v );
+			if( static_cast< GLuint >( v ) != ( host.dirty ? hostBuffer : 0u ) )
+				++leaks[ "array buffer" ];
+			glGetIntegerv( GL_ACTIVE_TEXTURE, &v );
+			if( v != static_cast< GLint >( host.dirty ? GL_TEXTURE2 : GL_TEXTURE0 ) )
+				++leaks[ "active texture unit" ];
+			int unitsChanged = 0;
+			for( int unit = 0; unit < kUnits; ++unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glGetIntegerv( GL_TEXTURE_BINDING_2D, &v );
+				if( static_cast< GLuint >( v ) != ( host.dirty ? hostTextures[ unit ] : 0u ) )
+					++unitsChanged;
+			}
+			if( unitsChanged > 0 )
+				leaks[ "texture units (of 16)" ] += unitsChanged;
+			//The harness's own state for the readback and the next clear.
+			glActiveTexture( GL_TEXTURE0 );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+			glDisable( GL_BLEND );
+			glDisable( GL_SCISSOR_TEST );
+			glUseProgram( 0 );
+			glBindVertexArray( 0 );
+			glBindBuffer( GL_ARRAY_BUFFER, 0 );
+			glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		};
+
+		set( session.plugin, "Mix", 0.5f );
+		if( !session.begin( W, H ) )
+			return failures + 1;
+		for( int frame = 0; frame < 6; ++frame )
+			if( !session.render( frame, keyedCard( frame ) ) )
+				return failures + 1;
+		pictures[ h ] = session.readBackFloat();
+		session.end();
+
+		int total = 0;
+		std::string named;
+		for( const auto& leak : leaks )
+		{
+			total += leak.second;
+			named += ( named.empty() ? "" : ", " ) + leak.first + " x" + std::to_string( leak.second );
+		}
+		const bool samePicture = !host.dirty || pictures[ 1 ] == pictures[ 0 ];
+		failures += report( total == 0 && samePicture, quiet, "glstate %s host: %d draws, %d left changed%s%s%s; picture %s", host.name, draws, total, named.empty() ? "" : " (",
+		                    named.c_str(), named.empty() ? "" : ")",
+		                    host.dirty ? ( samePicture ? "the default host's" : "DIFFERENT from the default host's" ) : "(the reference)" );
+	}
+
+	glDeleteTextures( kUnits, hostTextures );
+	glDeleteProgram( hostProgram );
+	glDeleteVertexArrays( 1, &hostVAO );
+	glDeleteBuffers( 1, &hostBuffer );
+	return failures;
+}
+
+//---------------------------------------------------------------------------
 // --bench
 //---------------------------------------------------------------------------
 double benchAt( Wetplate& plugin, int width, int height, int frames, double fps, size_t& stateBytes )
@@ -1478,6 +2277,18 @@ void usage()
 		"  --take              the plate stops changing exactly Exposure after the Take\n"
 		"  --resize            a resize mid-exposure carries the exposure across\n"
 		"  --negative          every check above can fail\n"
+		"  --repeats           every frame drawn 3 times at one host time is the picture drawn once,\n"
+		"                      under the declared clock and Resolume's (ms, voted)\n"
+		"  --handover          Resolume's clock: the frame the unit is voted on weighs one frame\n"
+		"  --automate          Exposure moved every frame (an LFO, a drag) keeps its window\n"
+		"  --alpha             the plate is opaque; Mix fades back to the source, alpha included\n"
+		"  --alloc             no heap allocation inside a steady frame\n"
+		"  --glstate           the host's GL state survives every draw, default and dirty hosts\n"
+		"  --construct         the first constructor takes microseconds and touches no disk (alone)\n"
+		"  --repeat N          draw every frame of every session N times at one host time\n"
+		"                      (Resolume's preview, output and thumbnails)\n"
+		"  --host-clock ms|s   send SetTime as Resolume does (ms from 1e5 s, unit voted) or\n"
+		"                      declared seconds (the default)\n"
 		"  --perturb BITS      run the checks verbosely against a perturbed plate (bits in Model.h)\n"
 		"\n"
 		"  checks that need no GL:\n"
@@ -1511,7 +2322,9 @@ int main( int argc, char** argv )
 	std::vector< std::string > settings;
 	std::vector< std::string > checks;
 
-	const std::set< std::string > rendered = { "--spectral", "--ghost", "--bucket", "--curve", "--drainage", "--take", "--resize", "--negative" };
+	const std::set< std::string > rendered = { "--spectral", "--ghost", "--bucket", "--curve", "--drainage", "--take", "--resize", "--negative",
+		                                       "--repeats", "--handover", "--automate", "--alpha", "--alloc", "--glstate" };
+	bool wantConstruct = false;
 	const std::set< std::string > offline  = { "--names" };
 
 	for( int i = 1; i < argc; ++i )
@@ -1567,6 +2380,20 @@ int main( int argc, char** argv )
 			wantPipe = true;
 		else if( argument == "--allow-no-gl" )
 			allowNoGL = true;
+		else if( argument == "--repeat" && hasNext )
+			g_repeat = std::atoi( argv[ ++i ] );
+		else if( argument == "--host-clock" && hasNext )
+		{
+			const std::string unit = argv[ ++i ];
+			if( unit != "ms" && unit != "s" )
+			{
+				std::fprintf( stderr, "--host-clock wants ms or s\n" );
+				return 2;
+			}
+			g_hostMs = unit == "ms";
+		}
+		else if( argument == "--construct" )
+			wantConstruct = true;
 		else if( rendered.count( argument ) || offline.count( argument ) )
 			checks.push_back( argument );
 		else
@@ -1577,10 +2404,27 @@ int main( int argc, char** argv )
 		}
 	}
 
-	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 )
+	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 || g_repeat <= 0 )
 	{
-		std::fprintf( stderr, "width, height, frames and fps must all be positive\n" );
+		std::fprintf( stderr, "width, height, frames, fps and repeat must all be positive\n" );
 		return 2;
+	}
+
+	//Alone, and before any other Wetplate exists in the process: the log
+	//folder is made once per process, so a second constructor proves nothing.
+	if( wantConstruct )
+	{
+		CGLContextObj context = createContext();
+		if( context == nullptr )
+		{
+			std::printf( "   FAIL  could not create an OpenGL 4.1 core context\n" );
+			return 1;
+		}
+		runConstruct( width, height );
+		CGLSetCurrentContext( nullptr );
+		CGLDestroyContext( context );
+		std::printf( "\n%d checks, %d failed\n", g_checks, g_failures );
+		return g_failures == 0 ? 0 : 1;
 	}
 
 	if( !dumpDir.empty() )
@@ -1641,6 +2485,18 @@ int main( int argc, char** argv )
 						runResize( width, height, perturb );
 					else if( check == "--negative" )
 						runNegative( width, height );
+					else if( check == "--repeats" )
+						runRepeats( width, height );
+					else if( check == "--handover" )
+						runHandover( width, height );
+					else if( check == "--automate" )
+						runAutomate( width, height );
+					else if( check == "--alpha" )
+						runAlpha( width, height );
+					else if( check == "--alloc" )
+						runAlloc( width, height );
+					else if( check == "--glstate" )
+						runGlState( width, height );
 					else
 						continue;
 					std::printf( "\n" );

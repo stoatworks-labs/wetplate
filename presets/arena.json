@@ -1,0 +1,110 @@
+{
+  "SW Wetplate": {
+    "kind": "effect",
+    "uid": "WT01",
+    "keep": [
+      "Mode",
+      "Buckets",
+      "Mix",
+      "Opacity"
+    ],
+    "presets": [
+      {
+        "name": "Studio Tintype",
+        "params": {
+          "Plate": "Tintype",
+          "Light": "Daylight",
+          "Development": 0.5,
+          "Sensitivity": 0.5,
+          "Exposure": 0.375,
+          "Pour": "Top Left",
+          "Coating Var": 0.35,
+          "Bare Edge": 0.3,
+          "Defects": 0.25,
+          "Tone": 0.45,
+          "Vignette": 0.35
+        }
+      },
+      {
+        "name": "Ambrotype Glass",
+        "params": {
+          "Plate": "Ambrotype",
+          "Light": "Daylight",
+          "Development": 0.55,
+          "Sensitivity": 0.5,
+          "Exposure": 0.5,
+          "Pour": "Top Right",
+          "Coating Var": 0.25,
+          "Bare Edge": 0.2,
+          "Defects": 0.15,
+          "Tone": 0.2,
+          "Vignette": 0.4
+        }
+      },
+      {
+        "name": "Glass Negative",
+        "params": {
+          "Plate": "Negative",
+          "Light": "Daylight",
+          "Development": 0.5,
+          "Sensitivity": 0.5,
+          "Exposure": 0.375,
+          "Pour": "Top Left",
+          "Coating Var": 0.2,
+          "Bare Edge": 0.15,
+          "Defects": 0.2,
+          "Tone": 0.2,
+          "Vignette": 0.0
+        }
+      },
+      {
+        "name": "Long Exposure Ghosts",
+        "params": {
+          "Plate": "Tintype",
+          "Light": "Daylight",
+          "Development": 0.5,
+          "Sensitivity": 0.5833,
+          "Exposure": 0.625,
+          "Pour": "Top Left",
+          "Coating Var": 0.35,
+          "Bare Edge": 0.3,
+          "Defects": 0.25,
+          "Tone": 0.5,
+          "Vignette": 0.35
+        }
+      },
+      {
+        "name": "Battered Plate",
+        "params": {
+          "Plate": "Tintype",
+          "Light": "Tungsten",
+          "Development": 0.7,
+          "Sensitivity": 0.5,
+          "Exposure": 0.375,
+          "Pour": "Bottom Right",
+          "Coating Var": 1.0,
+          "Bare Edge": 0.6,
+          "Defects": 0.8,
+          "Tone": 0.7,
+          "Vignette": 0.6
+        }
+      },
+      {
+        "name": "Clean Fast Plate",
+        "params": {
+          "Plate": "Tintype",
+          "Light": "Flash",
+          "Development": 0.5,
+          "Sensitivity": 0.5,
+          "Exposure": 0.25,
+          "Pour": "Top Left",
+          "Coating Var": 0.0,
+          "Bare Edge": 0.0,
+          "Defects": 0.0,
+          "Tone": 0.45,
+          "Vignette": 0.0
+        }
+      }
+    ]
+  }
+}

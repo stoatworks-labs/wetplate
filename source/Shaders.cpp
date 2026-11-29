@@ -349,15 +349,17 @@ void main()
 
 	//Alpha is 1 whatever the source's was: a plate is opaque. Resolume's
 	//demo clips carry alpha, and an effect that passed it through would
-	//come out transparent wherever the clip is.
+	//come out transparent wherever the clip is. Mix fades back to the
+	//source, alpha included, both premultiplied: at Mix 0 the clip is
+	//exactly what came in, transparency and all.
 	vec3 plate = srgbEncode( linear );
 	if( MixAmount >= 1.0 )
 	{
 		fragColor = vec4( plate, 1.0 );
 		return;
 	}
-	vec3 source = texture( Source, uv * MaxUV ).rgb;
-	fragColor   = vec4( mix( source, plate, MixAmount ), 1.0 );
+	vec4 source = texture( Source, uv * MaxUV );
+	fragColor   = vec4( mix( source.rgb, plate, MixAmount ), mix( source.a, 1.0, MixAmount ) );
 }
 )";
 

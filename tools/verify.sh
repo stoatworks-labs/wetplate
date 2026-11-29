@@ -34,6 +34,20 @@
 #                   --take      the plate stops exactly Exposure after the Take
 #                   --resize    a resize mid-exposure carries the exposure across
 #                   --negative  every one of those FAILS on a perturbed model
+#                   --repeats   every frame drawn three times at one host time
+#                               (Resolume's preview, output and thumbnails) is
+#                               the plate drawn once, under both clocks
+#                   --handover  on Resolume's clock (ms, voted) the frame the
+#                               unit is settled on weighs one frame
+#                   --automate  Exposure moved every frame keeps its window
+#                   --alpha     the plate is opaque; Mix fades back to the
+#                               source, alpha included
+#                   --alloc     no heap allocation inside a steady frame
+#                   --glstate   the host's GL state survives every draw
+#                 and the physics list once more drawn three times a frame
+#                 (`--repeat 3`), which is the picture as Arena draws it.
+#   construct     the first constructor takes microseconds and touches no
+#                 disk: no log folder until InitGL.
 #   pipe          the fleet's frame contract, plus what a closed stdout, an
 #                 unknown cue, a stepped option and an event cue do.
 #   sweep         does every control change the picture. A GLSL uniform whose
@@ -161,9 +175,10 @@ else
 	printf '   skipped: no demo/\n'
 fi
 
+CHECKS="spectral ghost bucket curve drainage take resize negative repeats handover automate alpha alloc glstate"
 for size in 320x180 1280x720; do
 	step "physics at $size"
-	for check in spectral ghost bucket curve drainage take resize negative; do
+	for check in $CHECKS; do
 		if out=$("$WTTEST" --$check --size $size 2>&1); then
 			pass "wttest --$check: $( printf '%s\n' "$out" | grep -v '^$' | tail -1 )"
 		else
@@ -178,7 +193,7 @@ done
 # resize check failed CI by one ulp), so a check that asserts exactness on this
 # Mac's GPU is found here before CI finds it.
 step "physics at 320x180 on the software renderer (CI's)"
-for check in spectral ghost bucket curve drainage take resize negative; do
+for check in $CHECKS; do
 	if out=$(WTTEST_RENDERER=software "$WTTEST" --$check --size 320x180 2>&1); then
 		pass "wttest --$check (software): $( printf '%s\n' "$out" | grep -v '^$' | tail -1 )"
 	else
@@ -186,6 +201,29 @@ for check in spectral ghost bucket curve drainage take resize negative; do
 		printf '%s\n' "$out" | sed 's/^/      /'
 	fi
 done
+
+# Resolume draws every instant two or more times. Every physics check again
+# with each frame drawn three times at one host time: a repeat must add
+# nothing, so every claim holds unchanged.
+step "physics at 320x180, every frame drawn 3 times (--repeat 3)"
+for check in spectral ghost bucket curve drainage take resize negative; do
+	if out=$("$WTTEST" --$check --size 320x180 --repeat 3 2>&1); then
+		pass "wttest --$check --repeat 3: $( printf '%s\n' "$out" | grep -v '^$' | tail -1 )"
+	else
+		fail "wttest --$check --repeat 3 at 320x180"
+		printf '%s\n' "$out" | sed 's/^/      /'
+	fi
+done
+
+# Alone: the log folder is made once per process, so it must be the first
+# Wetplate the process constructs.
+step "construct"
+if out=$("$WTTEST" --construct 2>&1); then
+	pass "$( printf '%s\n' "$out" | grep -E '^ +ok' | sed 's/^ *ok *//' )"
+else
+	fail "wttest --construct"
+	printf '%s\n' "$out" | sed 's/^/      /'
+fi
 
 step "names"
 if out=$("$WTTEST" --names 2>&1); then
@@ -350,6 +388,22 @@ if [ "$(uname)" = "Darwin" ] && [ -d "$BUNDLE" ]; then
 	else
 		printf '   skipped: oxbow not built at %s\n' "$OXBOW"
 	fi
+fi
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
 fi
 
 printf '\n'

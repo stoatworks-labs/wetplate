@@ -72,10 +72,13 @@
  * clock is the kit's: `time` in declared seconds, accumulated from frame
  * deltas while playing, +1/60 on Step, 0 on Restart. No vote runs. The
  * plugin's own rules then apply unchanged: dt is now − last clamped to
- * [1/240, 1/4] s, a nominal 1/60 on the first frame; which bucket the frame
- * goes in is floor( t / width + 1e-9 ) on a grid anchored at 0 (Continuous)
- * or at the take. A paused page renders only when a control moves, and each
- * such frame is worth 1/240 s to the plate, as a paused host's is.
+ * [1/240, 1/4] s, a nominal 1/60 on the first frame; a slot opens at the
+ * cell floor( t / width + 1e-9 ) of a grid anchored at 0 (Continuous) or at
+ * the take, and closes when it has had a width. A paused page renders only
+ * when a control moves; such a frame is a repeat draw (the clock has not
+ * moved), which shows the plate with the new control and adds nothing to
+ * it, up to eight in a row; past that the clock has stopped and each frame
+ * is worth 1/240 s, as a paused host's is.
  *
  * ONE thing is the page's and not the plugin's: Restart. The kit's Restart
  * sends the clock to 0, and the plugin has no rule for a clock that runs
@@ -427,15 +430,17 @@ void main()
 
 	//Alpha is 1 whatever the source's was: a plate is opaque. Resolume's
 	//demo clips carry alpha, and an effect that passed it through would
-	//come out transparent wherever the clip is.
+	//come out transparent wherever the clip is. Mix fades back to the
+	//source, alpha included, both premultiplied: at Mix 0 the clip is
+	//exactly what came in, transparency and all.
 	vec3 plate = srgbEncode( linear );
 	if( MixAmount >= 1.0 )
 	{
 		fragColor = vec4( plate, 1.0 );
 		return;
 	}
-	vec3 source = texture( Source, uv * MaxUV ).rgb;
-	fragColor   = vec4( mix( source, plate, MixAmount ), 1.0 );
+	vec4 source = texture( Source, uv * MaxUV );
+	fragColor   = vec4( mix( source.rgb, plate, MixAmount ), mix( source.a, 1.0, MixAmount ) );
 }
 `;
 
@@ -485,6 +490,8 @@ const K_MAX_BUCKETS = 16;
 /// or has moved implausibly.
 const K_NOMINAL_FRAME = 1.0 / 60.0;
 const K_MIN_FRAME_DELTA = 1.0 / 240.0;
+const K_REPEAT_SECONDS = 0.0005; // Wetplate::kRepeatSeconds
+const K_MAX_REPEATS = 8; // Wetplate::kMaxRepeats
 const K_MAX_FRAME_DELTA = 0.25;
 
 /// Presentation colours, linear RGB. Neutral and warm ends of the silver, the
@@ -701,6 +708,7 @@ function createRenderer(gl, quad) {
   let coatingKey = '';
 
   let lastNow = -1.0;
+  let repeatRun = 0;
 
   const weights = new Float32Array(K_MAX_BUCKETS);
   const basis = new Float32Array(7);
@@ -782,8 +790,26 @@ function createRenderer(gl, quad) {
       if (lastNow >= 0.0 && time < lastNow) {
         initGL();
         lastNow = -1.0;
+        repeatRun = 0;
         telemetry.restarts += 1;
       }
+      // A repeat draw: the clock has not moved since the last frame (the
+      // plugin's kRepeatSeconds). It shows the plate as it is and adds
+      // nothing, up to K_MAX_REPEATS in a row; past that the clock has
+      // stopped and every frame counts again, at the clamp's 1/240 s.
+      let repeatDraw = false;
+      if (lastNow >= 0.0) {
+        const moved = time - lastNow;
+        if (moved >= 0.0 && moved < K_REPEAT_SECONDS) {
+          if (repeatRun < K_MAX_REPEATS) {
+            repeatRun += 1;
+            repeatDraw = true;
+          }
+        } else {
+          repeatRun = 0;
+        }
+      }
+      const advance = !repeatDraw;
       const now = time;
       let dt = K_NOMINAL_FRAME;
       if (lastNow >= 0.0) dt = Math.min(Math.max(now - lastNow, K_MIN_FRAME_DELTA), K_MAX_FRAME_DELTA);
@@ -820,45 +846,69 @@ function createRenderer(gl, quad) {
       // Exposure seconds have passed, and then the plate is developed and
       // held.
       //------------------------------------------------------------------
-      if (wantBuckets !== bucketCount) {
+      // A repeat draw leaves all of this where the last frame left it, a
+      // Buckets or Mode change and a press included: they land on the next.
+      if (advance && wantBuckets !== bucketCount) {
         // A structural change: start again. Slots past the new count are
         // released below.
         resetRing();
         bucketCount = wantBuckets;
       }
-      if (mode !== modeWas) {
+      if (advance && mode !== modeWas) {
         // Switching to Take caps the lens; switching back opens it again.
         resetRing();
         takeArmed = false;
         takeExposing = false;
         modeWas = mode;
       }
-      if (mode === 1 && take.takePending) {
+      if (advance && mode === 1 && take.takePending) {
         resetRing();
         takeStart = now;
         takeArmed = true;
         takeExposing = true;
         telemetry.takeCount += 1;
       }
-      take.takePending = false;
+      if (advance) take.takePending = false;
 
       const bucketSeconds = exposureS / bucketCount;
       let origin = 0.0;
-      let accumulate = true;
+      let accumulate = advance;
       if (mode === 1) {
         origin = takeStart;
-        if (takeExposing && now - takeStart >= exposureS - K_GRID_SLACK && (PERTURB & 32) === 0) takeExposing = false;
-        accumulate = takeArmed && takeExposing;
+        if (advance && takeExposing && now - takeStart >= exposureS - K_GRID_SLACK && (PERTURB & 32) === 0) takeExposing = false;
+        accumulate = advance && takeArmed && takeExposing;
       }
 
       const oneFrame = (PERTURB & 2) !== 0;
       if (accumulate) {
+        // The slot taking frames closes when it has had a bucket's width --
+        // the width as it is now, from the start it opened at -- or when the
+        // clock has run back past its start; not whenever the grid's cell
+        // index changes, which on a host clock of ~1e5 s moves by thousands
+        // for the smallest change to Exposure. The next slot opens at the
+        // grid cell that holds now, unless that cell starts inside the slot
+        // just closed (only after the grid has changed width): then where
+        // the closed one ended.
         const wantCell = Math.floor((now - origin) / bucketSeconds + K_GRID_SLACK);
-        if (wantCell !== cell || current < 0 || oneFrame) {
+        const gridStart = origin + wantCell * bucketSeconds;
+        const slack = bucketSeconds * K_GRID_SLACK;
+        let open = current < 0 || oneFrame;
+        let start = oneFrame ? now : gridStart;
+        if (!open) {
+          const opened = ring[current].start;
+          const closes = opened + bucketSeconds;
+          if (now < opened - slack) {
+            open = true; // the clock ran backwards: the grid's cell
+          } else if (now >= closes - slack) {
+            open = true;
+            start = gridStart >= closes - slack ? gridStart : closes;
+          }
+        }
+        if (open) {
           current = (current + 1) % bucketCount;
           needClear[current] = true;
           ring[current] = { start: -1.0, seconds: 0.0 };
-          ring[current].start = oneFrame ? now : origin + wantCell * bucketSeconds;
+          ring[current].start = start;
           cell = wantCell;
         }
         ring[current].seconds += dt;
@@ -1145,7 +1195,7 @@ const demo = mountDemo({
       hint: 'The lens: exposure falloff toward the corners, 0 to 85% of the light lost at the corner. A fraction of the exposure, so it goes through the curve like any other exposure.',
     }),
     std('mix', 'Mix', 1.0, 'Output', {
-      hint: 'The plate against the input. Alpha is 1 whatever the source’s was, including under Mix: a plate is opaque.',
+      hint: 'The plate against the input. The plate is opaque (alpha 1 at Mix 1 whatever the source’s was); Mix fades back to the source, alpha included, so at 0 the clip is exactly what came in.',
     }),
   ],
 
@@ -1174,11 +1224,11 @@ const demo = mountDemo({
     'One of the plugin’s six shaders does not run here. The sum pass indexes its sixteen bucket samplers with a loop variable, Bucket[ i ], which desktop GL 4.10 allows and GLSL ES 3.00 forbids. The kit’s rule is that such a shader is said, not edited: its text is carried unedited in plugin.js and held to the C++ by demo/tools/check_shaders.py, the page tries to compile it on every load and reports the compiler’s verdict on the line under the picture, and the window is summed by a pass of this page’s own — one bucket times its weight, drawn once per bucket in the plugin’s order with additive blending into the same R32F exposure buffer. That is the plugin’s sequential single-precision sum with the accumulator in the blender; what can differ is a rounding per term, where a GPU compiler may fuse the plugin’s multiply-add and the blender rounds the product before the add.',
     'The other five shaders are not a port. The vertex shader, the model library and the expose, coating, resample and plate bodies are the plugin’s own GLSL, assembled as Shaders.cpp assembles them, and check_shaders.py fails the repository’s verify script if a character of any of the seven bodies drifts.',
     'The buffers are the plugin’s: R32F buckets with linear filtering (read texel for texel every frame, between texels only by the resample pass on a resize), an R32F exposure sum and an R32F coating, both Nearest. The expose pass ADDS a frame into its bucket by GL_ONE / GL_ONE blending, as the plugin does. WebGL2 needs EXT_color_buffer_float to render into a float texture, EXT_float_blend to blend into one and OES_texture_float_linear to filter one; the page refuses to start without any of the three rather than fall back to 8 bits or overwrite instead of add.',
-    'The clock is the kit’s, in declared seconds; the plugin’s unit vote and its wall-clock fallback never run. Everything downstream is the plugin’s rule: dt is the frame delta clamped to 1/240–1/4 s, a nominal 1/60 on the first frame, so a paused page — which renders only when a control moves — adds 1/240 s to the plate per rendered frame, as a paused host does. Restart is the page’s one addition: the kit sends its clock to 0, the plugin has no rule for a clock that runs backwards, and a backward jump is taken here as a fresh instance (InitGL’s reset of the ring and the take). Step adds exactly 1/60 s.',
+    'The clock is the kit’s, in declared seconds; the plugin’s unit vote and its wall-clock fallback never run. Everything downstream is the plugin’s rule: dt is the frame delta clamped to 1/240–1/4 s, a nominal 1/60 on the first frame, and a frame whose clock has not moved is a repeat draw that adds nothing, as Resolume’s second and third draws of an instant are, so a paused page — which renders only when a control moves — shows the plate with the new control and adds nothing for eight such frames in a row, then 1/240 s a frame, as a stopped host clock does. Restart is the page’s one addition: the kit sends its clock to 0, the plugin has no rule for a clock that runs backwards, and a backward jump is taken here as a fresh instance (InitGL’s reset of the ring and the take). Step adds exactly 1/60 s.',
     'Take is FF_TYPE_EVENT in the plugin. The kit has no control for an event, so it is the button under the picture rather than a row in the inspector. A press is delivered as the plugin’s SetFloatParameter delivers it — 1.0 then 0.0, edge-triggered on the crossing of 0.5, consumed on the next rendered frame — and in Continuous mode it does nothing, as in the plugin. In embed mode there is no button, so Take mode shows a capped lens.',
     'Buckets is FF_TYPE_INTEGER in the plugin, 2 to 16, with a real range. The kit has no integer control, so it is a dropdown of the same fifteen values.',
     'The plugin stores each host value as a float; the page’s sliders are doubles, so every value is rounded through Math.fround before its law is applied, and the defaults are the plugin’s float defaults. The float laws round each step to float as the C++ computes them; exp2 is Math.pow(2, x) rounded, which can differ from a float exp2 by an ULP.',
-    'Output alpha is 1, on purpose: a plate is opaque, and the plate pass writes alpha 1 whatever the source’s was, including under Mix. So there is no backdrop menu here; on the transparency clip the transparent area exposes as black, which is what a premultiplied source hands the plugin.',
+    'The plate is opaque, on purpose: at Mix 1 the plate pass writes alpha 1 whatever the source’s was, and on the transparency clip the transparent area exposes as black, which is what a premultiplied source hands the plugin. Mix fades back to the source, alpha included (premultiplied), so below 1 the output carries the clip’s transparency in proportion. The page shows it over black, where that looks the same as an opaque mix; there is no backdrop menu.',
     'The coating’s cache key is spelled by JavaScript, not std::to_string; it changes when and only when a raster, the pour, the variation, the bare edge or the defect count changes, which is its whole job.',
     'The harness-only Perturb and Probe uniforms are set to what the shipped plugin sets them to, 0. The six negative controls and the raw H readout wttest drives through them are not on this page. The About block is absent, as on every page in this suite.',
     'The plugin’s proof — pure red, green and blue exposing in the ratio of the computed weights; a moving square’s smear reading (frames covered)/n per column; the bucketed window against the box mean within one bucket’s edge; a grey wedge through the stated curve; density along the drain axis as a + b√s; a take that holds bit-identical from the frame Exposure seconds after the event; a resize that carries the exposure across — is an offline harness in the repository, at two rasters. Nothing on this page measures anything; the line under the picture reports what the ported ring is doing.',

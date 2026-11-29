@@ -1,7 +1,10 @@
 #include "Wetplate.h"
 
+#include "ArenaPresets.h"
+
 #include "Controls.h"
 #include "Diag.h"
+#include "GLState.h"
 #include "Model.h"
 #include "Shaders.h"
 #include "Spectral.h"
@@ -59,6 +62,18 @@ constexpr double kGridSlack = 1e-9;
 } // namespace
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	wetplate::diag::init();
+	wetplate::diag::info( message );
+}
+} // namespace
+
 Wetplate::Wetplate()
 {
 	SetMinInputs( 1 );
@@ -148,12 +163,21 @@ Wetplate::Wetplate()
 
 	FFGLLog::LogToHost( "Created Wetplate effect" );
 
-	diag::init();
+	//No diag::init() here: a constructor must take microseconds and touch no
+	//disk (Arena 7.29 deinitialises one plugin on another thread while it
+	//constructs the next, and the SDK's prototype is deleted mid-instantiateGL
+	//when a constructor is slow). The log folder is made at InitGL.
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
 FFResult Wetplate::InitGL( const FFGLViewportStruct* vp )
 {
+	diag::init();
+	trace = std::getenv( "WETPLATE_TRACE" ) != nullptr;
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR )
 	            + " renderer=" + glStringOrUnknown( GL_RENDERER )
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
@@ -206,7 +230,11 @@ FFResult Wetplate::InitGL( const FFGLViewportStruct* vp )
 	takeArmed    = false;
 	takeExposing = false;
 	lastWidth = lastHeight = 0;
-	coatingKey.clear();
+	coatingValid = false;
+	//The first draw on a fresh context is never a repeat: the ring above is
+	//empty and a repeat would leave it so.
+	lastRawTime = -1.0;
+	repeatRun   = 0;
 
 	diag::info( "initialised" );
 
@@ -221,12 +249,17 @@ FFResult Wetplate::SetTime( double time )
 	return CFFGLPlugin::SetTime( time );
 }
 
-//The unit voting is readout's, unchanged: the ratio of the host's clock
-//delta to a steady clock's names the unit outright, and nothing plausible
-//sits between 1 and 1000.
+//The unit voting is readout's: the ratio of the host's clock delta to a
+//steady clock's names the unit outright, and nothing plausible sits between
+//1 and 1000. Two things on top, both the fleet's: repeat draws hold the
+//clock, and the frame the unit is settled on hands over without a step
+//across the two clocks.
 double Wetplate::nowSeconds()
 {
-	const double wallNow = wallSeconds();
+	repeatDraw    = false;
+	handoverShift = 0.0;
+
+	const double wallNow = wallOverride >= 0.0 ? wallOverride : wallSeconds();
 	if( wallStart < 0.0 )
 		wallStart = wallNow;
 
@@ -235,6 +268,31 @@ double Wetplate::nowSeconds()
 
 	const double raw = hostTime;
 
+	//A repeat: the host drawing an instant it has already drawn (Resolume's
+	//preview, output and thumbnails, SetTime repeating the same time). The
+	//clock holds, and the vote's last readings stay where the instant's first
+	//draw left them. Without this every repeat was a frame of 1/240 s (the
+	//clamp's floor), so the plate's weighting of a frame depended on how
+	//many times the host drew it, and until the unit was voted the clock ran
+	//on the wall between the draws of one instant. More than kMaxRepeats in
+	//a row is a host clock that has stopped, and every call counts again.
+	if( lastRawTime >= 0.0 && lastNow >= 0.0 )
+	{
+		const double moved = ( raw - lastRawTime ) * ( clockScale != 0.0 ? clockScale : 1.0 );
+		if( moved >= 0.0 && moved < kRepeatSeconds )
+		{
+			if( repeatRun < kMaxRepeats )
+			{
+				++repeatRun;
+				repeatDraw = true;
+				return lastNow;
+			}
+		}
+		else
+			repeatRun = 0;
+	}
+
+	const bool voting = clockScale == 0.0;
 	if( clockScale == 0.0 && lastRawTime >= 0.0 && lastWallTime >= 0.0 )
 	{
 		const double hostDelta = raw - lastRawTime;
@@ -259,7 +317,19 @@ double Wetplate::nowSeconds()
 	//Until the unit is settled, run on the real clock rather than assume one:
 	//wrong in origin but right in rate, where assuming seconds would be a
 	//thousand times fast on Resolume.
-	return clockScale != 0.0 ? raw * clockScale : wallNow - wallStart;
+	if( clockScale == 0.0 )
+		return wallNow - wallStart;
+
+	//The hand-over. This frame's step is its step on the clock that was
+	//running, the wall's; ProcessOpenGL moves everything held in wall-clock
+	//seconds by the difference of the two origins. A step taken ACROSS the
+	//clocks (Resolume's ~1e5 s less the wall's few frames) hit the clamp, so
+	//the hand-over frame went into the plate as a quarter of a second, and
+	//the exposure so far fell out of the window.
+	const double host = raw * clockScale;
+	if( voting )
+		handoverShift = host - ( wallNow - wallStart );
+	return host;
 }
 
 //---------------------------------------------------------------------------
@@ -320,6 +390,9 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	if( input.Width == 0 || input.Height == 0 )
 		return FF_FAIL;
 
+	//The host's GL state, given back on every way out. See GLState.h.
+	const HostGLState hostState;
+
 	const int width  = static_cast< int >( input.Width );
 	const int height = static_cast< int >( input.Height );
 
@@ -334,14 +407,30 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// here; nothing absolute crosses into GLSL.
 	//---------------------------------------------------------------------
 	const double now = nowSeconds();
-	double dt        = model::kNominalFrame;
+	if( handoverShift != 0.0 )
+	{
+		//The unit was settled on this frame: from here the clock is the
+		//host's. Every time held in wall-clock seconds moves across with it,
+		//so the exposure so far stays in the window, a take in progress keeps
+		//its elapsed time, and this frame's step is the wall's.
+		if( lastNow >= 0.0 )
+			lastNow += handoverShift;
+		takeStart += handoverShift;
+		for( Bucket& b : ring )
+			if( b.start >= 0.0 )
+				b.start += handoverShift;
+	}
+	//A repeat draw adds nothing: no step, no bucket, no take, no exposure.
+	//It shows the plate as the instant's first draw left it.
+	const bool advance = !repeatDraw;
+	double dt          = model::kNominalFrame;
 	if( lastNow >= 0.0 )
 		dt = std::clamp( now - lastNow, model::kMinFrameDelta, model::kMaxFrameDelta );
 	lastNow = now;
 
-	if( std::getenv( "WETPLATE_TRACE" ) )
-		std::fprintf( stderr, "trace frame now=%.6f dt=%.6f cell=%lld current=%d\n", now, dt, cell, current );
-	if( ++clockFrames == 60 )
+	if( trace )
+		std::fprintf( stderr, "trace frame now=%.6f dt=%.6f cell=%lld current=%d%s\n", now, dt, cell, current, advance ? "" : " repeat" );
+	if( advance && ++clockFrames == 60 )
 		diag::info( "host clock at frame 60: raw=" + std::to_string( hostTime ) + " scale=" + std::to_string( clockScale )
 		            + " seconds=" + std::to_string( now ) );
 
@@ -379,14 +468,17 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// Take: the grid is anchored at the take, frames go in until Exposure
 	// seconds have passed, and then the plate is developed and held.
 	//---------------------------------------------------------------------
-	if( wantBuckets != bucketCount )
+	//A repeat draw leaves all of this where the instant's first draw left
+	//it, a Buckets or Mode change and a press included: they land on the
+	//next instant.
+	if( advance && wantBuckets != bucketCount )
 	{
 		//A structural change: start again. Slots past the new count are
 		//released below.
 		resetRing();
 		bucketCount = wantBuckets;
 	}
-	if( mode != modeWas )
+	if( advance && mode != modeWas )
 	{
 		//Switching to Take caps the lens; switching back opens it again.
 		resetRing();
@@ -394,37 +486,68 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		takeExposing = false;
 		modeWas      = mode;
 	}
-	if( mode == 1 && takePending )
+	if( advance && mode == 1 && takePending )
 	{
 		resetRing();
 		takeStart    = now;
 		takeArmed    = true;
 		takeExposing = true;
 	}
-	takePending = false;
+	if( advance )
+		takePending = false;
 
 	const double bucketSeconds = exposureS / bucketCount;
 	double origin              = 0.0;
-	bool accumulate            = true;
+	bool accumulate            = advance;
 	if( mode == 1 )
 	{
 		origin = takeStart;
-		if( takeExposing && now - takeStart >= exposureS - kGridSlack && ( perturb & model::kPerturbTakeNeverEnds ) == 0 )
+		if( advance && takeExposing && now - takeStart >= exposureS - kGridSlack && ( perturb & model::kPerturbTakeNeverEnds ) == 0 )
 			takeExposing = false;
-		accumulate = takeArmed && takeExposing;
+		accumulate = advance && takeArmed && takeExposing;
 	}
 
 	const bool oneFrame = ( perturb & model::kPerturbOneFrame ) != 0;
 	if( accumulate )
 	{
+		//The slot taking frames closes when it has had a bucket's width --
+		//the width as it is NOW, from the start it opened at -- or when the
+		//clock has run back past its start. Not whenever the grid's cell
+		//index changes: on a host clock of ~1e5 s (Resolume's) the smallest
+		//change to Exposure moves every cell index by thousands, so a slider
+		//drag or an LFO on Exposure opened a fresh slot on every frame and
+		//the ring held its last Buckets FRAMES instead of Exposure seconds.
+		//
+		//The next slot opens at the grid cell that holds now (anchored at 0,
+		//or at the take) unless that cell starts inside the slot just closed,
+		//which only happens after the grid has changed width: then it opens
+		//where the closed one ended, so no two slots hold the same seconds.
+		//At a steady Exposure both rules are the old one exactly: a slot
+		//opens on the frame the cell changes, at the cell's start.
 		const long long wantCell = static_cast< long long >( std::floor( ( now - origin ) / bucketSeconds + kGridSlack ) );
-		if( wantCell != cell || current < 0 || oneFrame )
+		const double gridStart   = origin + static_cast< double >( wantCell ) * bucketSeconds;
+		const double slack       = bucketSeconds * kGridSlack;
+		bool open                = current < 0 || oneFrame;
+		double start             = oneFrame ? now : gridStart;
+		if( !open )
 		{
-			current            = ( current + 1 ) % bucketCount;
-			needClear[ current ] = true;
-			ring[ current ]      = Bucket();
-			ring[ current ].start = oneFrame ? now : origin + static_cast< double >( wantCell ) * bucketSeconds;
-			cell                 = wantCell;
+			const double opened = ring[ current ].start;
+			const double closes = opened + bucketSeconds;
+			if( now < opened - slack )
+				open = true;//the clock ran backwards: the grid's cell
+			else if( now >= closes - slack )
+			{
+				open  = true;
+				start = gridStart >= closes - slack ? gridStart : closes;
+			}
+		}
+		if( open )
+		{
+			current               = ( current + 1 ) % bucketCount;
+			needClear[ current ]  = true;
+			ring[ current ]       = Bucket();
+			ring[ current ].start = start;
+			cell                  = wantCell;
 		}
 		ring[ current ].seconds += dt;
 	}
@@ -566,10 +689,15 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// 3. The coating, only when something it depends on has moved.
 	//---------------------------------------------------------------------
 	{
-		const std::string key = std::to_string( width ) + "x" + std::to_string( height ) + "/" + std::to_string( pour ) + "/"
-		                        + std::to_string( variation ) + "/" + std::to_string( bareEdge ) + "/" + std::to_string( defects )
-		                        + "/" + std::to_string( perturb );
-		if( key != coatingKey )
+		CoatingKey key;
+		key.width     = width;
+		key.height    = height;
+		key.pour      = pour;
+		key.defects   = defects;
+		key.perturb   = perturb;
+		key.variation = variation;
+		key.bareEdge  = bareEdge;
+		if( !coatingValid || !( key == coatingKey ) )
 		{
 			float ox, oy, dx, dy;
 			controls::PourOrigin( pour, ox, oy );
@@ -587,7 +715,8 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 			coatingShader.Set( "Seed", 1 );
 			coatingShader.Set( "Perturb", perturb );
 			quad.Draw();
-			coatingKey = key;
+			coatingKey   = key;
+			coatingValid = true;
 		}
 	}
 
@@ -649,7 +778,7 @@ FFResult Wetplate::DeInitGL()
 	scratch.Destroy();
 	exposure.Destroy();
 	coating.Destroy();
-	coatingKey.clear();
+	coatingValid = false;
 	bucketCount = 0;
 	current     = -1;
 
@@ -717,6 +846,16 @@ FFResult Wetplate::SetTextParameter( unsigned int index, const char* value )
 void Wetplate::SetClockScaleForTest( double scale )
 {
 	clockScale = scale;
+}
+
+void Wetplate::SetWallClockForTest( double seconds )
+{
+	wallOverride = seconds;
+}
+
+double Wetplate::ClockScaleForTest() const
+{
+	return clockScale;
 }
 
 void Wetplate::SetPerturbForTest( int bits )

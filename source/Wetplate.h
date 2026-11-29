@@ -53,6 +53,15 @@ public:
 	/// voting to infer one.
 	void SetClockScaleForTest( double scale );
 
+	/// Clock test hook: the wall clock's reading in seconds, for a harness
+	/// that sends Resolume's milliseconds and leaves the unit to the vote
+	/// (the vote measures the host's steps against the wall's). Negative,
+	/// the default, is the real steady clock.
+	void SetWallClockForTest( double seconds );
+
+	/// The unit the clock settled on: 0 while undecided, then 1 or 0.001.
+	double ClockScaleForTest() const;
+
 	/// Negative-control hooks, a bitmask of `model::Perturb`. Always 0 in
 	/// the plugin; each bit perturbs the model so a check can be shown to fail.
 	void SetPerturbForTest( int bits );
@@ -147,18 +156,55 @@ private:
 
 	int lastWidth  = 0;
 	int lastHeight = 0;
-	std::string coatingKey;
+
+	/// Everything the coating pass depends on. Compared field by field: a
+	/// string built every frame to compare was half a dozen heap
+	/// allocations a frame for a pass that runs once.
+	struct CoatingKey
+	{
+		int width = 0, height = 0, pour = -1, defects = -1, perturb = 0;
+		float variation = -1.0f, bareEdge = -1.0f;
+		bool operator==( const CoatingKey& o ) const
+		{
+			return width == o.width && height == o.height && pour == o.pour && defects == o.defects && perturb == o.perturb
+			       && variation == o.variation && bareEdge == o.bareEdge;
+		}
+	};
+	CoatingKey coatingKey;
+	bool coatingValid = false;
+
+	/// WETPLATE_TRACE, read once at InitGL rather than searched for in the
+	/// environment on every frame.
+	bool trace = false;
 
 	//--- the clock (readout's unit voting) -----------------------------------
 	bool hostTimeSeen   = false;
 	double clockScale   = 0.0;///< 0 until decided; then 1.0 or 0.001
 	double wallStart    = -1.0;
+	double wallOverride = -1.0;///< test hook; < 0 reads the steady clock
 	double lastWallTime = -1.0;
 	double lastRawTime  = -1.0;
 	int secondsVotes    = 0;
 	int millisVotes     = 0;
 	double lastNow      = -1.0;
 	int clockFrames     = 0;
+
+	/// Repeat draws: Resolume draws each instant more than once (the
+	/// preview, the output, the thumbnails) with SetTime repeating the same
+	/// time. A draw whose host time moved by less than kRepeatSeconds is a
+	/// repeat while there have been no more than kMaxRepeats in a row: it
+	/// shows the plate as it is and adds nothing to it. More than that is a
+	/// stopped clock, and every call counts again.
+	static constexpr double kRepeatSeconds = 0.0005;
+	static constexpr int kMaxRepeats       = 8;
+	int repeatRun   = 0;
+	bool repeatDraw = false;///< set by nowSeconds for this draw
+
+	/// Set by nowSeconds on the frame the unit is settled: how far the
+	/// host's clock is from the wall clock that ran until then. Everything
+	/// held in wall-clock seconds is moved by it, so the hand-over is one
+	/// ordinary frame step rather than a step across two clocks.
+	double handoverShift = 0.0;
 
 	int perturb = 0;
 	int probe   = 0;
