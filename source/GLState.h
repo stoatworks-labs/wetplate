@@ -8,8 +8,8 @@ namespace wetplate
 {
 /**
 	Everything of the host's that a draw touches, put back as it was: the
-	fleet's `HostGLState`, saved on the way into ProcessOpenGL and restored on
-	every way out.
+	fleet's `HostGLState`, saved on the way into ProcessOpenGL, InitGL and
+	DeInitGL and restored on every way out.
 
 	Why it is needed here: every `ffglex::Scoped*` helper resets to 0 on exit
 	rather than restoring, and the sum pass binds a bucket on every one of
@@ -17,8 +17,9 @@ namespace wetplate
 	texture on units 0 to 15, unit 0 active, no program and no vertex array,
 	whatever it had bound; the expose pass left blending OFF and the blend
 	function at ONE / ONE whatever the host had; and `PassBuffer::Clear` sets
-	its own clear colour on every bucket it opens. All measured by
-	`wttest --glstate`.
+	its own clear colour on every bucket it opens. Loading did the same in
+	small: InitGL's quad left no vertex array and no array buffer, whatever the
+	host had bound. All measured by `wttest --glstate`.
 
 	While drawing, blend, depth, scissor and cull are off and there is no
 	unpack buffer: FFGL promises a default state, and these would silently

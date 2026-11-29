@@ -606,6 +606,10 @@ struct Session
 	/// the host's framebuffer binding: --glstate's host, --repeats' reader.
 	std::function< void() > beforeDraw;
 	std::function< void() > afterDraw;
+	/// Called just before and just after InitGL and DeInitGL, with which:
+	/// --glstate's host, for loading and unloading as for a draw.
+	std::function< void( const char* ) > beforeLoad;
+	std::function< void( const char* ) > afterLoad;
 
 	GLuint sourceTexture = 0;
 	GLuint outputTexture = 0;
@@ -649,7 +653,12 @@ struct Session
 		FFGLViewportStruct viewport = {};
 		viewport.width              = static_cast< FFUInt32 >( width );
 		viewport.height             = static_cast< FFUInt32 >( height );
-		if( plugin.InitGL( &viewport ) != FF_SUCCESS )
+		if( beforeLoad )
+			beforeLoad( "InitGL" );
+		const FFResult loaded = plugin.InitGL( &viewport );
+		if( afterLoad )
+			afterLoad( "InitGL" );
+		if( loaded != FF_SUCCESS )
 		{
 			std::fprintf( stderr, "InitGL failed -- see the diagnostics log for which shader\n" );
 			return false;
@@ -743,7 +752,11 @@ struct Session
 
 	void end()
 	{
+		if( beforeLoad )
+			beforeLoad( "DeInitGL" );
 		plugin.DeInitGL();
+		if( afterLoad )
+			afterLoad( "DeInitGL" );
 		dropTargets();
 	}
 };
@@ -1857,9 +1870,10 @@ int runConstruct( int W, int H )
 //---------------------------------------------------------------------------
 // --glstate
 //
-// The host's GL state survives every draw. Before each draw the context is
-// put in a state of the host's choosing; after it every difference is
-// counted by name. Two hosts:
+// The host's GL state survives every draw, and loading and unloading.
+// Before each draw, and before InitGL and DeInitGL, the context is put in a
+// state of the host's choosing; after it every difference is counted by
+// name, the same list for all three. Two hosts:
 //
 //   default   FFGL's default bindings (every texture unit 0, unit 0 active,
 //             no program, no array), plus values the plugin has no business
@@ -1900,7 +1914,7 @@ int runGlState( int W, int H, bool quiet = false )
 	constexpr GLint kHostPack         = 8;
 	constexpr GLint kHostUnpack       = 2;
 	if( !quiet )
-		std::printf( "glstate: the host's GL state after every draw, a default host and a dirty one, %dx%d\n", W, H );
+		std::printf( "glstate: the host's GL state after InitGL, every draw and DeInitGL, a default host and a dirty one, %dx%d\n", W, H );
 
 	GLuint hostTextures[ kUnits ] = {};
 	glGenTextures( kUnits, hostTextures );
@@ -1935,21 +1949,38 @@ int runGlState( int W, int H, bool quiet = false )
 	};
 	const Host hosts[] = { { "default", false }, { "dirty  ", true } };
 
+	//What was left changed, by name, and every name with its count.
+	auto describe = []( const std::map< std::string, int >& leaks, int& total ) {
+		std::string named;
+		total = 0;
+		for( const auto& leak : leaks )
+		{
+			total += leak.second;
+			named += ( named.empty() ? "" : ", " ) + leak.first + " x" + std::to_string( leak.second );
+		}
+		return named.empty() ? named : " (" + named + ")";
+	};
+
 	int failures = 0;
 	std::vector< float > pictures[ 2 ];
 	for( int h = 0; h < 2; ++h )
 	{
 		const Host& host = hosts[ h ];
 		std::map< std::string, int > leaks;
+		//InitGL's and DeInitGL's, each by name, kept apart from the draws'.
+		std::map< std::string, std::map< std::string, int > > loadLeaks;
 		int draws = 0;
 
 		Session session;
 		GLint wantFBO = 0;
-		session.beforeDraw = [ & ] {
+		auto setHost = [ & ] {
 			while( glGetError() != GL_NO_ERROR )
 			{
 			}
 			glGetIntegerv( GL_FRAMEBUFFER_BINDING, &wantFBO );
+			//A draw has it already; InitGL and DeInitGL find what the
+			//harness last left.
+			glViewport( 0, 0, W, H );
 			glClearColor( kHostClear[ 0 ], kHostClear[ 1 ], kHostClear[ 2 ], kHostClear[ 3 ] );
 			glPixelStorei( GL_PACK_ALIGNMENT, kHostPack );
 			glPixelStorei( GL_UNPACK_ALIGNMENT, kHostUnpack );
@@ -1977,50 +2008,49 @@ int runGlState( int W, int H, bool quiet = false )
 				glDisable( GL_SCISSOR_TEST );
 			}
 		};
-		session.afterDraw = [ & ] {
-			++draws;
+		auto countChanges = [ & ]( std::map< std::string, int >& into ) {
 			GLint v            = 0;
 			GLfloat clear[ 4 ] = {};
 			if( glGetError() != GL_NO_ERROR )
-				++leaks[ "GL error" ];
+				++into[ "GL error" ];
 			glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &v );
 			if( v != wantFBO )
-				++leaks[ "draw framebuffer" ];
+				++into[ "draw framebuffer" ];
 			glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &v );
 			if( v != wantFBO )
-				++leaks[ "read framebuffer" ];
+				++into[ "read framebuffer" ];
 			GLint viewport[ 4 ] = {};
 			glGetIntegerv( GL_VIEWPORT, viewport );
 			if( viewport[ 0 ] != 0 || viewport[ 1 ] != 0 || viewport[ 2 ] != W || viewport[ 3 ] != H )
-				++leaks[ "viewport" ];
+				++into[ "viewport" ];
 			glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
 			if( std::memcmp( clear, kHostClear, sizeof( clear ) ) != 0 )
-				++leaks[ "clear colour" ];
+				++into[ "clear colour" ];
 			glGetIntegerv( GL_PACK_ALIGNMENT, &v );
 			if( v != kHostPack )
-				++leaks[ "pack alignment" ];
+				++into[ "pack alignment" ];
 			glGetIntegerv( GL_UNPACK_ALIGNMENT, &v );
 			if( v != kHostUnpack )
-				++leaks[ "unpack alignment" ];
+				++into[ "unpack alignment" ];
 			if( glIsEnabled( GL_BLEND ) != ( host.dirty ? GL_TRUE : GL_FALSE ) )
-				++leaks[ "blend enable" ];
+				++into[ "blend enable" ];
 			glGetIntegerv( GL_BLEND_SRC_RGB, &v );
 			if( v != ( host.dirty ? GL_SRC_ALPHA : GL_ONE ) )
-				++leaks[ "blend function" ];
+				++into[ "blend function" ];
 			if( glIsEnabled( GL_SCISSOR_TEST ) != ( host.dirty ? GL_TRUE : GL_FALSE ) )
-				++leaks[ "scissor enable" ];
+				++into[ "scissor enable" ];
 			glGetIntegerv( GL_CURRENT_PROGRAM, &v );
 			if( static_cast< GLuint >( v ) != ( host.dirty ? hostProgram : 0u ) )
-				++leaks[ "program" ];
+				++into[ "program" ];
 			glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &v );
 			if( static_cast< GLuint >( v ) != ( host.dirty ? hostVAO : 0u ) )
-				++leaks[ "vertex array" ];
+				++into[ "vertex array" ];
 			glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &v );
 			if( static_cast< GLuint >( v ) != ( host.dirty ? hostBuffer : 0u ) )
-				++leaks[ "array buffer" ];
+				++into[ "array buffer" ];
 			glGetIntegerv( GL_ACTIVE_TEXTURE, &v );
 			if( v != static_cast< GLint >( host.dirty ? GL_TEXTURE2 : GL_TEXTURE0 ) )
-				++leaks[ "active texture unit" ];
+				++into[ "active texture unit" ];
 			int unitsChanged = 0;
 			for( int unit = 0; unit < kUnits; ++unit )
 			{
@@ -2030,7 +2060,7 @@ int runGlState( int W, int H, bool quiet = false )
 					++unitsChanged;
 			}
 			if( unitsChanged > 0 )
-				leaks[ "texture units (of 16)" ] += unitsChanged;
+				into[ "texture units (of 16)" ] += unitsChanged;
 			//The harness's own state for the readback and the next clear.
 			glActiveTexture( GL_TEXTURE0 );
 			glBindTexture( GL_TEXTURE_2D, 0 );
@@ -2042,6 +2072,13 @@ int runGlState( int W, int H, bool quiet = false )
 			glPixelStorei( GL_PACK_ALIGNMENT, 1 );
 			glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
 		};
+		session.beforeDraw = setHost;
+		session.afterDraw  = [ & ] {
+			++draws;
+			countChanges( leaks );
+		};
+		session.beforeLoad = [ & ]( const char* ) { setHost(); };
+		session.afterLoad  = [ & ]( const char* call ) { countChanges( loadLeaks[ call ] ); };
 
 		set( session.plugin, "Mix", 0.5f );
 		if( !session.begin( W, H ) )
@@ -2052,16 +2089,18 @@ int runGlState( int W, int H, bool quiet = false )
 		pictures[ h ] = session.readBackFloat();
 		session.end();
 
-		int total = 0;
-		std::string named;
-		for( const auto& leak : leaks )
-		{
-			total += leak.second;
-			named += ( named.empty() ? "" : ", " ) + leak.first + " x" + std::to_string( leak.second );
-		}
-		const bool samePicture = !host.dirty || pictures[ 1 ] == pictures[ 0 ];
-		failures += report( total == 0 && samePicture, quiet, "glstate %s host: %d draws, %d left changed%s%s%s; picture %s", host.name, draws, total, named.empty() ? "" : " (",
-		                    named.c_str(), named.empty() ? "" : ")",
+		//Both calls were seen: a hook that never ran would count nothing.
+		const bool loadedAndUnloaded = loadLeaks.count( "InitGL" ) == 1 && loadLeaks.count( "DeInitGL" ) == 1;
+		int initTotal = 0, deinitTotal = 0;
+		const std::string initNamed   = describe( loadLeaks[ "InitGL" ], initTotal );
+		const std::string deinitNamed = describe( loadLeaks[ "DeInitGL" ], deinitTotal );
+		failures += report( loadedAndUnloaded && initTotal == 0 && deinitTotal == 0, quiet, "glstate %s host: InitGL %d left changed%s, DeInitGL %d left changed%s", host.name, initTotal,
+		                    initNamed.c_str(), deinitTotal, deinitNamed.c_str() );
+
+		int total               = 0;
+		const std::string named = describe( leaks, total );
+		const bool samePicture  = !host.dirty || pictures[ 1 ] == pictures[ 0 ];
+		failures += report( total == 0 && samePicture, quiet, "glstate %s host: %d draws, %d left changed%s; picture %s", host.name, draws, total, named.c_str(),
 		                    host.dirty ? ( samePicture ? "the default host's" : "DIFFERENT from the default host's" ) : "(the reference)" );
 	}
 

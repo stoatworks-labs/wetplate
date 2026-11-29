@@ -176,6 +176,9 @@ Wetplate::Wetplate()
 //---------------------------------------------------------------------------
 FFResult Wetplate::InitGL( const FFGLViewportStruct* vp )
 {
+	//The host's GL state, given back: the quad's scoped bindings reset to 0. See GLState.h.
+	const HostGLState hostState;
+
 	diag::init();
 	trace = std::getenv( "WETPLATE_TRACE" ) != nullptr;
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR )
@@ -767,6 +770,9 @@ FFResult Wetplate::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 //---------------------------------------------------------------------------
 FFResult Wetplate::DeInitGL()
 {
+	//The host's GL state, given back on unload as on load. See GLState.h.
+	const HostGLState hostState;
+
 	exposeShader.FreeGLResources();
 	sumShader.FreeGLResources();
 	coatingShader.FreeGLResources();
