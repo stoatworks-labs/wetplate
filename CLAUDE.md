@@ -185,7 +185,7 @@ the coating.
   against the real plugin class in a headless CGL context, plus an `oxbow` load.
 - On Windows the v0.1.0 DLL ran in Arena 7.27.1 on win-lab (software rendering) through
   the fleet gate: 8 of 9, Exposure and Buckets dead on the still carrier; the verdict is
-  in AGENTS.md and the README. v0.1.1 on Windows: WINDOWS_PENDING.
+  in AGENTS.md and the README. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture.
 - Seen on the synthetic card and on Resolume's bundled demo clips through `--pipe` (the
   project video); never on camera footage of people or places.
 - Changing Buckets or Mode resets the ring. A thumbnail drawn at another size through

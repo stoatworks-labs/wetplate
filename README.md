@@ -10,7 +10,7 @@
 > picture, never watched moving. On macOS it's also loaded by
 > [oxbow](https://github.com/stoatworks-labs/oxbow), which is a real FFGL host but isn't
 > Resolume. On Windows v0.1.0 ran in Resolume Arena 7.27.1, on software rendering; v0.1.1 on
-> Windows: WINDOWS_PENDING. The numbers are under [Status](#status).
+> Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture. The numbers are under [Status](#status).
 
 A collodion wet plate as an FFGL effect for [Resolume](https://resolume.com) Arena and
 Avenue. It's blue-sensitive, seconds long and poured by hand, so your clip comes out looking
@@ -252,7 +252,7 @@ because the gate's carrier is a still, and a still integrates to the same plate 
 (a Buckets change resets a ring that refills with the same still before the probe reads it).
 Take is an event the gate can't press. The harness's `--ghost`, `--bucket` and `--take`
 checks measure all three from the picture. Software rendering says nothing about a GPU or
-about speed. v0.1.1 on Windows: WINDOWS_PENDING.
+about speed. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture.
 
 What Resolume's clock does to the bucket grid over a long session hasn't been watched: the
 harness runs the plugin at Resolume's order of host time (1e5 s, and in milliseconds through

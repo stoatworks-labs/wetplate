@@ -44,7 +44,7 @@ the ring's orbit, at the density of the fraction of the half second it spent the
 > llvmpipe, no GPU), so that says nothing about a GPU. The gate's picture is a still, so it
 > couldn't show Exposure acting (a still integrates to the same plate at any window) and it never
 > presses Take. The harness's `--ghost`, `--bucket` and `--take` checks measure both from the
-> picture. v0.1.1 on Windows: WINDOWS_PENDING.
+> picture. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture.
 > Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
@@ -428,7 +428,7 @@ in your home folder's name no longer stops the log being written.
   watched it moving in Arena's window. Everything numeric was compiled, rendered and measured
   offline against the real plugin class in a headless CGL context, plus an `oxbow` load, and the
   v0.1.1 fixes are proven by that harness, not in Resolume. What Resolume's clock does to the
-  bucket grid over a long session is unwatched. v0.1.1 on Windows: WINDOWS_PENDING.
+  bucket grid over a long session is unwatched. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture.
 - **Thumbnails at another size are unchecked.** If Resolume draws a thumbnail at a different size
   through the same instance, the plate would be resampled on every draw.
 - **The sensitivity curve is digitised from a figure, not taken from a table.** It's the 40/60

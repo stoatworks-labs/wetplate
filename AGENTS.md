@@ -15,7 +15,7 @@ CMake, universal macOS `.bundle` and a Windows `.dll`. MIT; home
 guide, a browser demo and a project video. **v0.1.1** adds six Arena-native presets
 (*Arena-native presets*, below) and the fixes under "Resolume's habits, found for
 v0.1.1" in the traps. On macOS Resolume has only driven it through its REST API (the
-presets); v0.1.1 on Windows: WINDOWS_PENDING.
+presets); v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture.
 
 Built 2026-09-24 in one session (tranche four) from the fleet's templates and
 `specs/SPEC-wetplate.md`: rebate for a photochemical process with a characteristic
@@ -507,7 +507,7 @@ same harness:
   proven by the harness against what Arena does, not watched in Arena. Everything else
   was compiled, rendered and measured offline against the real plugin class in a
   headless CGL context, plus an `oxbow` load.
-- **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-24): the v0.1.0 DLL loads from Extra Effects, registers as `SW Wetplate` / `WT01` / effect, all 21 host controls match the declaration, it renders and Arena's log stays clean: 8 of the fleet gate's 9 checks. Thirteen controls moved the picture; Exposure and Buckets read dead, because the gate's carrier is a still and a still integrates to the same plate at any window (a Buckets change resets a ring that refills with the same still before the probe reads it); Take is an event the gate cannot press. The harness's `--ghost`, `--bucket` and `--take` checks measure all three from the picture. Software rendering says nothing about a GPU or about speed. v0.1.1 on Windows: WINDOWS_PENDING.
+- **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-09-24): the v0.1.0 DLL loads from Extra Effects, registers as `SW Wetplate` / `WT01` / effect, all 21 host controls match the declaration, it renders and Arena's log stays clean: 8 of the fleet gate's 9 checks. Thirteen controls moved the picture; Exposure and Buckets read dead, because the gate's carrier is a still and a still integrates to the same plate at any window (a Buckets change resets a ring that refills with the same still before the probe reads it); Take is an event the gate cannot press. The harness's `--ghost`, `--bucket` and `--take` checks measure all three from the picture. Software rendering says nothing about a GPU or about speed. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 8 checks, and its one failure was controls that can't act on its single still picture.
 - **Never seen on camera footage.** The pictures are the synthetic card and Resolume's
   bundled demo clips (CG loops) through `wttest --pipe`, for the survey and the project
   video. Skin, foliage, sky — where a blue-blind plate shows most — are unjudged. The
