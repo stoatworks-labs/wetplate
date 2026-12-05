@@ -35,15 +35,15 @@ plugin's own harness over Resolume's bundled demo clips rather than captured fro
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/wetplate/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/wetplate/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`wetplate-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/wetplate/releases/download/v0.1.0/wetplate-0.1.0-macos-universal.dmg) | 221 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`wetplate-macos-universal.zip`](https://github.com/stoatworks-labs/wetplate/releases/latest/download/wetplate-macos-universal.zip) | 182 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`wetplate-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/wetplate/releases/download/v0.1.1/wetplate-0.1.1-macos-universal.dmg) | 268 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`wetplate-macos-universal.zip`](https://github.com/stoatworks-labs/wetplate/releases/latest/download/wetplate-macos-universal.zip) | 220 KB |
 
 </details>
 
@@ -52,8 +52,8 @@ plugin's own harness over Resolume's bundled demo clips rather than captured fro
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`wetplate-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/wetplate/releases/download/v0.1.0/wetplate-0.1.0-windows-x86_64-setup.exe) | 222 KB |
-| x64 · .zip archive | [`wetplate-windows-x86_64.zip`](https://github.com/stoatworks-labs/wetplate/releases/latest/download/wetplate-windows-x86_64.zip) | 114 KB |
+| x64 · .exe installer | [`wetplate-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/wetplate/releases/download/v0.1.1/wetplate-0.1.1-windows-x86_64-setup.exe) | 269 KB |
+| x64 · .zip archive | [`wetplate-windows-x86_64.zip`](https://github.com/stoatworks-labs/wetplate/releases/latest/download/wetplate-windows-x86_64.zip) | 141 KB |
 
 </details>
 
